@@ -649,11 +649,25 @@ export function renderSettings() {
 
             const details = el('details', 'promptTags-group');
             details.open = groupOpenState.has(group.id) ? groupOpenState.get(group.id) : group.id === 'character';
-            details.addEventListener('toggle', () => groupOpenState.set(group.id, details.open));
-            const summary = el('summary', 'promptTags-group-summary');
+            const summary = el('summary', 'promptTags-group-summary promptTags-disclosure-summary');
+            const summaryContent = el('span', 'promptTags-disclosure-summary-content');
             const groupLabel = el('span', 'promptTags-group-label', group.label);
             const count = el('span', 'promptTags-group-count');
-            summary.append(groupLabel, count);
+            summaryContent.append(groupLabel, count);
+            const disclosure = el('span', 'promptTags-disclosure');
+            const disclosureLabel = el('span', 'promptTags-disclosure-label');
+            const disclosureIcon = el('i', 'fa-solid fa-chevron-right');
+            disclosureIcon.setAttribute('aria-hidden', 'true');
+            disclosure.append(disclosureLabel, disclosureIcon);
+            summary.append(summaryContent, disclosure);
+            const updateGroupDisclosure = () => {
+                disclosureLabel.textContent = details.open ? 'Hide sections' : 'Show sections';
+            };
+            details.addEventListener('toggle', () => {
+                groupOpenState.set(group.id, details.open);
+                updateGroupDisclosure();
+            });
+            updateGroupDisclosure();
             details.append(summary);
 
             const groupBody = el('div', 'promptTags-group-body');
@@ -824,13 +838,13 @@ export function renderSettings() {
         const openKey = '__preset__';
         details.open = groupOpenState.has(openKey) ? groupOpenState.get(openKey) : false;
 
-        const summary = el('summary', 'promptTags-group-summary promptTags-preset-summary');
-        const summaryContent = el('span', 'promptTags-preset-summary-content');
+        const summary = el('summary', 'promptTags-group-summary promptTags-disclosure-summary');
+        const summaryContent = el('span', 'promptTags-disclosure-summary-content');
         summaryContent.append(el('span', 'promptTags-group-label', `Prompts in “${presetName}”`));
         presetCountRef = el('span', 'promptTags-group-count');
         summaryContent.append(presetCountRef);
-        const disclosure = el('span', 'promptTags-preset-disclosure');
-        const disclosureLabel = el('span', 'promptTags-preset-disclosure-label');
+        const disclosure = el('span', 'promptTags-disclosure');
+        const disclosureLabel = el('span', 'promptTags-disclosure-label');
         const disclosureIcon = el('i', 'fa-solid fa-chevron-right');
         disclosureIcon.setAttribute('aria-hidden', 'true');
         disclosure.append(disclosureLabel, disclosureIcon);

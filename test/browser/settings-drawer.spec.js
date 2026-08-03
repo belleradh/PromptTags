@@ -56,6 +56,27 @@ test('preset prompt disclosure has a visible action and supports keyboard toggli
     await expect(summary).toContainText('Show prompts');
 });
 
+test('profile group disclosure has a visible action and supports keyboard toggling', async ({ page }) => {
+    await openDrawer(page);
+
+    const instructionsGroup = page.locator('.promptTags-sections').first()
+        .locator(':scope > details.promptTags-group')
+        .filter({ hasText: 'Instructions' });
+    const summary = instructionsGroup.locator('summary');
+
+    await expect(summary).toContainText('Show sections');
+    await expect(instructionsGroup).not.toHaveAttribute('open', '');
+
+    await summary.click();
+    await expect(instructionsGroup).toHaveAttribute('open', '');
+    await expect(summary).toContainText('Hide sections');
+
+    await summary.focus();
+    await page.keyboard.press('Enter');
+    await expect(instructionsGroup).not.toHaveAttribute('open', '');
+    await expect(summary).toContainText('Show sections');
+});
+
 test('inherited preset rules are accurate, read-only, and have unique control IDs', async ({ page }) => {
     await openDrawer(page);
 
@@ -163,6 +184,23 @@ test('the settings drawer remains usable at a narrow mobile viewport', async ({ 
     await page.setViewportSize({ width: 390, height: 844 });
     await openDrawer(page);
     await page.locator('.promptTags-preset-overrides details.promptTags-group > summary').click();
+
+    const profileSummaries = page.locator('.promptTags-sections').first()
+        .locator(':scope > details.promptTags-group > summary');
+    await expect(profileSummaries).toHaveCount(4);
+    await expect(profileSummaries.nth(1)).toContainText('Show sections');
+
+    const summaryLayout = await profileSummaries.evaluateAll(summaries => summaries.map(summary => {
+        const summaryRect = summary.getBoundingClientRect();
+        return {
+            overflows: summary.scrollWidth > summary.clientWidth,
+            childrenFit: [...summary.children].every(child => {
+                const childRect = child.getBoundingClientRect();
+                return childRect.left >= summaryRect.left - 1 && childRect.right <= summaryRect.right + 1;
+            }),
+        };
+    }));
+    expect(summaryLayout.every(layout => !layout.overflows && layout.childrenFit)).toBe(true);
 
     const layout = await page.evaluate(() => ({
         pageWidth: document.documentElement.clientWidth,
