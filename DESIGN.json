@@ -1,0 +1,134 @@
+{
+    "schemaVersion": 2,
+    "generatedAt": "2026-08-03T05:13:21Z",
+    "title": "Design System: Prompt Tags",
+    "extensions": {
+        "colorMeta": {
+            "warning-amber": {
+                "role": "primary",
+                "displayName": "Warning Amber",
+                "canonical": "oklch(68% 0.14 65)",
+                "tonalRamp": [
+                    "oklch(15% 0.04 65)",
+                    "oklch(27% 0.07 65)",
+                    "oklch(39% 0.10 65)",
+                    "oklch(51% 0.12 65)",
+                    "oklch(63% 0.14 65)",
+                    "oklch(75% 0.11 65)",
+                    "oklch(87% 0.06 65)",
+                    "oklch(95% 0.03 65)"
+                ]
+            }
+        },
+        "typographyMeta": {
+            "body": {
+                "displayName": "Host Body",
+                "purpose": "All interface prose and controls."
+            },
+            "label": {
+                "displayName": "Host Label",
+                "purpose": "Section titles and compact field labels."
+            },
+            "mono": {
+                "displayName": "Prompt Code",
+                "purpose": "Tag names, macros, and wrapper templates only."
+            }
+        },
+        "shadows": [],
+        "motion": [
+            {
+                "name": "state-change",
+                "value": "160ms cubic-bezier(0.22, 1, 0.36, 1)",
+                "purpose": "Focus, hover, and disclosure state feedback only."
+            }
+        ],
+        "breakpoints": [
+            {
+                "name": "compact",
+                "value": "620px"
+            }
+        ]
+    },
+    "components": [
+        {
+            "name": "Action Button",
+            "kind": "button",
+            "description": "A labeled action that inherits SillyBunny's menu-button treatment.",
+            "html": "<button class=\"ds-action\" type=\"button\">New profile</button>",
+            "css": ".ds-action { border: 1px solid var(--SmartThemeBorderColor); border-radius: 6px; padding: 6px 10px; color: inherit; background: transparent; font: inherit; cursor: pointer; } .ds-action:hover { background: color-mix(in oklch, currentColor 8%, transparent); } .ds-action:focus-visible { outline: 2px solid var(--SmartThemeQuoteColor); outline-offset: 2px; } .ds-action:active { transform: translateY(1px); }"
+        },
+        {
+            "name": "Tag Field",
+            "kind": "input",
+            "description": "A labeled monospace field for an XML-style tag name.",
+            "html": "<label class=\"ds-field\">Tag name<input class=\"ds-tag\" value=\"world_info\"></label>",
+            "css": ".ds-field { display: grid; gap: 4px; font: 600 0.9rem/1.3 system-ui, sans-serif; } .ds-tag { border: 1px solid var(--SmartThemeBorderColor); border-radius: 6px; padding: 6px 8px; color: inherit; background: transparent; font: 400 0.9rem/1.4 ui-monospace, monospace; } .ds-tag:focus-visible { outline: 2px solid var(--SmartThemeQuoteColor); outline-offset: 2px; } .ds-tag[aria-invalid=\"true\"] { border-color: oklch(68% 0.14 65); }"
+        },
+        {
+            "name": "Section Disclosure",
+            "kind": "custom",
+            "description": "A semantic group header with an enabled count and progressively disclosed rules.",
+            "html": "<details class=\"ds-group\" open><summary>Character &amp; world <span>6 of 6 on</span></summary><div class=\"ds-group-body\">Section rules</div></details>",
+            "css": ".ds-group { border-top: 1px solid var(--SmartThemeBorderColor); } .ds-group summary { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; font: 600 0.9rem/1.3 system-ui, sans-serif; cursor: pointer; } .ds-group summary:focus-visible { outline: 2px solid var(--SmartThemeQuoteColor); outline-offset: 2px; } .ds-group summary span { opacity: 0.72; font-weight: 400; } .ds-group-body { padding: 0 0 12px; }"
+        },
+        {
+            "name": "Conflict Notice",
+            "kind": "custom",
+            "description": "A compact warning with a clear explanation and corrective action.",
+            "html": "<div class=\"ds-warning\"><span>World Info already has formatting.</span><button type=\"button\">Reset format</button></div>",
+            "css": ".ds-warning { display: flex; align-items: center; gap: 8px; border: 1px solid color-mix(in oklch, oklch(68% 0.14 65) 55%, var(--SmartThemeBorderColor)); border-radius: 8px; padding: 8px 10px; background: color-mix(in oklch, oklch(68% 0.14 65) 12%, transparent); font: 400 0.9rem/1.4 system-ui, sans-serif; } .ds-warning span { flex: 1; } .ds-warning button:focus-visible { outline: 2px solid var(--SmartThemeQuoteColor); outline-offset: 2px; }"
+        },
+        {
+            "name": "Active Profile Status",
+            "kind": "custom",
+            "description": "A short status line explaining the effective profile and its scope.",
+            "html": "<p class=\"ds-status\"><strong>Using Terse</strong> for this chat through a chat override.</p>",
+            "css": ".ds-status { margin: 6px 0; max-width: 70ch; color: inherit; opacity: 0.82; font: 400 0.9rem/1.4 system-ui, sans-serif; } .ds-status strong { font-weight: 600; }"
+        }
+    ],
+    "narrative": {
+        "northStar": "The Native Workbench",
+        "overview": "Prompt Tags should feel like a well-organized part of SillyBunny, not a separate application placed inside it. The interface inherits the active host theme and uses hierarchy, spacing, and familiar controls to make a dense configuration task easier to scan. The layout is compact without becoming cryptic. Common settings stay visible, advanced settings wait behind explicit disclosure, and every state is explained in task language.",
+        "keyCharacteristics": [
+            "Native to the active SillyBunny theme",
+            "Restrained, compact, and readable",
+            "Semantic and fully keyboard operable",
+            "Clear about profile scope and consequences"
+        ],
+        "rules": [
+            {
+                "name": "The Host Owns the Theme Rule",
+                "body": "Never force light or dark colors. Every normal surface and control inherits SillyBunny's active theme.",
+                "section": "colors"
+            },
+            {
+                "name": "The State-Only Accent Rule",
+                "body": "Accent color communicates focus, selection, validation, or conflict. It is never decoration.",
+                "section": "colors"
+            },
+            {
+                "name": "The Code Looks Like Code Rule",
+                "body": "Only tag names, macros, and wrapper templates use monospace.",
+                "section": "typography"
+            },
+            {
+                "name": "The Flat-by-Default Rule",
+                "body": "A settings drawer does not need floating surfaces. Use borders and spacing before adding elevation.",
+                "section": "elevation"
+            }
+        ],
+        "dos": [
+            "Do inherit SillyBunny's active theme and established control vocabulary.",
+            "Do keep common sections open and place specialized sections behind semantic disclosure.",
+            "Do show which profile is being edited and why another profile may be active.",
+            "Do provide visible labels, focus, and consequences for every action."
+        ],
+        "donts": [
+            "Don't use LLM-style metacommentary, hype, or unsupported claims.",
+            "Don't repeat headings or explain the writing instead of helping with the task.",
+            "Don't introduce a separate visual identity that clashes with SillyBunny's settings interface.",
+            "Don't show dense walls of controls with no indication of what is common, advanced, inherited, or currently active.",
+            "Don't use icon-only actions without accessible names, visible focus, or clear consequences."
+        ]
+    }
+}

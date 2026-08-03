@@ -49,8 +49,8 @@ export function registerCommands(refresh) {
         unnamedArgumentList: [
             new SlashCommandArgument('on, off or toggle', [ARGUMENT_TYPE.STRING], false, false, 'toggle', ['on', 'off', 'toggle']),
         ],
-        returns: 'whether tagging is now enabled',
-        helpString: 'Turns prompt section tagging on or off. With no argument, toggles it.',
+        returns: 'whether Prompt Tags is enabled',
+        helpString: 'Enables, disables, or toggles Prompt Tags. With no argument, it toggles.',
     }));
 
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({
@@ -84,24 +84,24 @@ export function registerCommands(refresh) {
         namedArgumentList: [
             SlashCommandNamedArgument.fromProps({
                 name: 'section',
-                description: 'section identifier',
+                description: 'prompt section to change',
                 typeList: [ARGUMENT_TYPE.STRING],
                 isRequired: true,
                 enumList: SECTION_IDS,
             }),
             SlashCommandNamedArgument.fromProps({
                 name: 'tag',
-                description: 'XML tag name to wrap the section in',
+                description: 'XML-style tag name for the section',
                 typeList: [ARGUMENT_TYPE.STRING],
             }),
             SlashCommandNamedArgument.fromProps({
                 name: 'enabled',
-                description: 'whether the section is tagged',
+                description: 'whether Prompt Tags wraps the section',
                 typeList: [ARGUMENT_TYPE.BOOLEAN],
             }),
         ],
-        returns: 'the new state of the section',
-        helpString: 'Sets the tag name and/or enabled state of one section in the active profile.',
+        returns: 'the section name and its new state',
+        helpString: 'Changes the tag name or enabled state of one section in the default profile.',
     }));
 
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({
@@ -120,7 +120,7 @@ export function registerCommands(refresh) {
         unnamedArgumentList: [
             new SlashCommandArgument('profile name', [ARGUMENT_TYPE.STRING], false, false, '', listProfiles()),
         ],
-        returns: 'the profile now in force',
-        helpString: 'Switches the global tag profile. With no argument, reports the profile currently in force.',
+        returns: 'the effective profile name',
+        helpString: 'Changes the default profile. With no argument, reports the effective profile.',
     }));
 }

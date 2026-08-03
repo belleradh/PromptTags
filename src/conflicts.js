@@ -24,7 +24,7 @@ export function detectConflicts(input) {
     if ((on('worldInfoBefore') || on('worldInfoAfter')) && String(input.wiFormat ?? DEFAULT_WI_FORMAT) !== DEFAULT_WI_FORMAT) {
         found.push({
             id: FIX_WI_FORMAT,
-            message: 'The World Info Format setting already wraps World Info. Your tags would go inside it.',
+            message: 'World Info Format already adds formatting. Prompt Tags would create nested wrappers.',
             fix: FIX_WI_FORMAT,
         });
     }
@@ -32,7 +32,7 @@ export function detectConflicts(input) {
     if (on('charPersonality') && String(input.personalityFormat ?? DEFAULT_PERSONALITY_FORMAT) !== DEFAULT_PERSONALITY_FORMAT) {
         found.push({
             id: FIX_PERSONALITY_FORMAT,
-            message: 'The Personality Format setting already wraps Personality. Your tags would go inside it.',
+            message: 'Personality Format already adds formatting. Prompt Tags would create nested wrappers.',
             fix: FIX_PERSONALITY_FORMAT,
         });
     }
@@ -40,7 +40,7 @@ export function detectConflicts(input) {
     if (on('scenario') && String(input.scenarioFormat ?? DEFAULT_SCENARIO_FORMAT) !== DEFAULT_SCENARIO_FORMAT) {
         found.push({
             id: FIX_SCENARIO_FORMAT,
-            message: 'The Scenario Format setting already wraps Scenario. Your tags would go inside it.',
+            message: 'Scenario Format already adds formatting. Prompt Tags would create nested wrappers.',
             fix: FIX_SCENARIO_FORMAT,
         });
     }
@@ -49,7 +49,7 @@ export function detectConflicts(input) {
     if (/^\s*#{1,6}\s+\S/m.test(storyString)) {
         found.push({
             id: 'story_string_headers',
-            message: 'Your context template adds Markdown headings. Tagged sections will sit under those headings.',
+            message: 'The context template adds Markdown headings. Tagged sections will remain inside them.',
             fix: null,
         });
     }

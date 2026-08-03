@@ -3,7 +3,7 @@
     "version": "1.0.0",
     "private": true,
     "type": "module",
-    "description": "Wraps SillyBunny prompt sections in XML tags.",
+    "description": "Adds XML-style tags around selected SillyBunny prompt sections.",
     "scripts": {
         "test": "node --test test/*.test.js"
     }

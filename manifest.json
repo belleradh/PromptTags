@@ -2,7 +2,7 @@
     "display_name": "Prompt Tags",
     "author": "platberlitz",
     "version": "1.0.0",
-    "description": "Wraps World Info, Persona, Character Description and other prompt sections in XML tags.",
+    "description": "Adds XML-style tags around selected prompt sections.",
     "requires": [],
     "optional": [],
     "js": "index.js",
