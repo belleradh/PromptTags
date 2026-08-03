@@ -10,6 +10,33 @@ function rowWithText(container, text) {
     return container.locator('.promptTags-section').filter({ hasText: text }).first();
 }
 
+test('drawer stays open with the host delegated toggle', async ({ page }) => {
+    await page.goto('/test/browser/fixture.html');
+    await page.waitForFunction(() => window.__ready === true);
+
+    const toggle = page.locator('#promptTags-drawer > .promptTags-drawer-toggle');
+    const content = page.locator('#promptTags-content');
+    const chevron = toggle.locator('.inline-drawer-icon');
+
+    await expect(content).toBeHidden();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(content).toHaveAttribute('aria-hidden', 'true');
+
+    await toggle.click();
+    await expect(content).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(content).toHaveAttribute('aria-hidden', 'false');
+    await expect(chevron).toHaveClass(/up/);
+    await expect(chevron).toHaveClass(/fa-circle-chevron-up/);
+
+    await toggle.click();
+    await expect(content).toBeHidden();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(content).toHaveAttribute('aria-hidden', 'true');
+    await expect(chevron).toHaveClass(/down/);
+    await expect(chevron).toHaveClass(/fa-circle-chevron-down/);
+});
+
 test('inherited preset rules are accurate, read-only, and have unique control IDs', async ({ page }) => {
     await openDrawer(page);
 

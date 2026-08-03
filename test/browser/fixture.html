@@ -90,6 +90,24 @@
         window.toastr = { info() {}, success() {}, warning() {}, error() {} };
         window.SillyTavern = { getContext: () => context };
 
+        document.addEventListener('click', event => {
+            const toggle = event.target instanceof Element ? event.target.closest('.inline-drawer-toggle') : null;
+            const drawer = toggle?.closest('.inline-drawer');
+            const icon = drawer?.querySelector(':scope > .inline-drawer-header .inline-drawer-icon');
+            const content = drawer?.querySelector(':scope > .inline-drawer-content');
+            if (!drawer || !icon || !content) {
+                return;
+            }
+
+            const open = !icon.classList.contains('up');
+            icon.classList.toggle('down', !open);
+            icon.classList.toggle('up', open);
+            icon.classList.toggle('fa-circle-chevron-down', !open);
+            icon.classList.toggle('fa-circle-chevron-up', open);
+            drawer.dispatchEvent(new CustomEvent('inline-drawer-toggle', { bubbles: true }));
+            content.style.display = open ? 'block' : 'none';
+        });
+
         const { renderSettings } = await import('/src/ui.js');
         window.__promptTagsRefresh = renderSettings();
         window.__ready = true;

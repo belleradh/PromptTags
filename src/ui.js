@@ -405,18 +405,25 @@ export function renderSettings() {
 
     const content = el('div', 'inline-drawer-content promptTags-content');
     content.id = CONTENT_ID;
-    content.hidden = true;
+    content.style.display = 'none';
+    content.setAttribute('aria-hidden', 'true');
     drawer.append(toggle, content);
     host.append(drawer);
 
-    toggle.addEventListener('click', () => {
-        const open = toggle.getAttribute('aria-expanded') !== 'true';
+    const syncDrawerAccessibility = () => {
+        const open = chevron.classList.contains('up');
         toggle.setAttribute('aria-expanded', String(open));
-        chevron.classList.toggle('down', !open);
-        chevron.classList.toggle('up', open);
-        content.classList.toggle('open', open);
-        content.hidden = !open;
-    });
+        content.setAttribute('aria-hidden', String(!open));
+    };
+    const handleHostDrawerToggle = (event) => {
+        if (event.target === drawer) {
+            syncDrawerAccessibility();
+        }
+    };
+    const drawerStateObserver = new MutationObserver(syncDrawerAccessibility);
+    drawer.addEventListener('inline-drawer-toggle', handleHostDrawerToggle);
+    drawerStateObserver.observe(chevron, { attributes: true, attributeFilter: ['class'] });
+    syncDrawerAccessibility();
 
     content.append(el('p', 'promptTags-intro', 'Add clear boundaries around prompt sections while keeping profile, preset, and Text Completion behavior explicit.'));
 
@@ -1606,7 +1613,11 @@ export function renderSettings() {
             updateAutosaveStatus();
         }
     });
-    existingCleanup = unsubscribePresetWriteState;
+    existingCleanup = () => {
+        unsubscribePresetWriteState();
+        drawer.removeEventListener('inline-drawer-toggle', handleHostDrawerToggle);
+        drawerStateObserver.disconnect();
+    };
 
     refresh();
     existingRefresh = refresh;
