@@ -49,7 +49,13 @@ export function installHook() {
     }
 
     if (patch?.promptManager === promptManager) {
-        return true;
+        if (promptManager.preparePrompt === patch.wrapper) {
+            return true;
+        }
+
+        // Another extension owns the method now. Forget our stale ownership record, but do
+        // not restore anything over the other extension's live wrapper.
+        patch = null;
     }
 
     // A different instance than we patched before: drop the stale patch first.
@@ -61,7 +67,7 @@ export function installHook() {
     const previous = promptManager.preparePrompt;
     const original = previous.bind(promptManager);
 
-    promptManager.preparePrompt = function (prompt, originalContent = null) {
+    const wrapper = function (prompt, originalContent = null) {
         const prepared = original(prompt, originalContent);
         try {
             transform(prepared);
@@ -70,8 +76,9 @@ export function installHook() {
         }
         return prepared;
     };
+    promptManager.preparePrompt = wrapper;
 
-    patch = { promptManager, previous, hadOwnProperty };
+    patch = { promptManager, previous, hadOwnProperty, wrapper };
     return true;
 }
 
@@ -80,7 +87,13 @@ export function uninstallHook() {
         return;
     }
 
-    const { promptManager, previous, hadOwnProperty } = patch;
+    const { promptManager, previous, hadOwnProperty, wrapper } = patch;
+    if (promptManager.preparePrompt !== wrapper) {
+        // A later owner replaced our wrapper. Leaving it intact is the only safe cleanup.
+        patch = null;
+        return;
+    }
+
     if (hadOwnProperty) {
         promptManager.preparePrompt = previous;
     } else {
@@ -92,5 +105,5 @@ export function uninstallHook() {
 }
 
 export function isHookInstalled() {
-    return !!patch;
+    return !!patch && patch.promptManager.preparePrompt === patch.wrapper;
 }

@@ -1,17 +1,31 @@
-import { GROUPS, MODULE_NAME, SECTIONS } from './sections.js';
+import { createDefaultRules, GROUPS, MODULE_NAME, SECTIONS } from './sections.js';
 import { isValidTagName } from './wrap.js';
 import { applyFix, detectLiveConflicts } from './conflicts.js';
-import { applyTags, hasBackup, restore, saveAsPreset } from './context-template.js';
-import { describeSkip } from './story-string.js';
+import {
+    applyTags,
+    getRecoveryState,
+    removeTags,
+    restore,
+    saveAsPreset,
+} from './context-template.js';
+import {
+    describeSkip,
+    SKIP_ALREADY_TAGGED,
+    SKIP_MULTIPLE,
+    SKIP_NOT_REFERENCED,
+    SKIP_NO_TEMPLATE,
+} from './story-string.js';
 import {
     createProfile,
     deleteProfile,
     exportProfiles,
+    getAssignmentState,
     getEditableRules,
     getSettings,
     importProfiles,
     INHERIT,
     listProfiles,
+    MAX_IMPORT_BYTES,
     renameProfile,
     resolveProfile,
     save,
@@ -23,6 +37,9 @@ import {
 
 const DRAWER_ID = `${MODULE_NAME}-drawer`;
 const CONTENT_ID = `${MODULE_NAME}-content`;
+const INVALID_ASSIGNMENT = '__promptTags_invalid_assignment__';
+
+let existingRefresh = null;
 
 const el = (tag, className, text) => {
     const node = document.createElement(tag);
@@ -57,11 +74,11 @@ async function promptForText(header, initial = '') {
     return typeof value === 'string' ? value.trim() : '';
 }
 
-async function confirmAction(message) {
+async function confirmAction(title, message) {
     const ctx = SillyTavern.getContext();
 
     if (ctx.Popup?.show?.confirm) {
-        const result = await ctx.Popup.show.confirm('Delete profile', message);
+        const result = await ctx.Popup.show.confirm(title, message);
         return result === ctx.POPUP_RESULT?.AFFIRMATIVE;
     }
 
@@ -69,7 +86,108 @@ async function confirmAction(message) {
     return result === true || result === 1 || result === ctx.POPUP_RESULT?.AFFIRMATIVE;
 }
 
-/** Rows are rebuilt whenever the edited profile changes, so each holds its own refs. */
+function errorText(error, fallback) {
+    return error?.message ? `${fallback} ${error.message}` : fallback;
+}
+
+/** Runs a host-facing async operation with one consistent busy and rejection path. */
+async function runAsyncAction(control, work, { onError = null } = {}) {
+    if (!control || control.disabled) {
+        return null;
+    }
+
+    const previousDisabled = control.disabled;
+    const previousFocus = typeof document !== 'undefined' ? document.activeElement : null;
+    control.disabled = true;
+    control.setAttribute('aria-busy', 'true');
+
+    try {
+        return await work();
+    } catch (error) {
+        const message = errorText(error, 'The operation could not be completed.');
+        if (onError) {
+            onError(message, error);
+        } else {
+            toast(message, 'error');
+        }
+        return null;
+    } finally {
+        // A refresh may have changed the control's disabled state while the operation was
+        // running, for example after deleting the last profile. Honor the latest desired
+        // state when the drawer recorded one.
+        const desiredDisabled = control.dataset.promptTagsDisabled;
+        control.disabled = desiredDisabled === undefined ? previousDisabled : desiredDisabled === 'true';
+        control.removeAttribute('aria-busy');
+        if (previousFocus && typeof previousFocus.focus === 'function'
+            && typeof document !== 'undefined'
+            && !control.disabled
+            && (document.activeElement === document.body || !document.activeElement)) {
+            previousFocus.focus();
+        }
+    }
+}
+
+const skipLabels = {
+    [SKIP_ALREADY_TAGGED]: 'already tagged',
+    [SKIP_NOT_REFERENCED]: 'missing variable',
+    [SKIP_MULTIPLE]: 'duplicate variable',
+    [SKIP_NO_TEMPLATE]: 'invalid wrapper',
+};
+
+function buildStoryReport(result, operation) {
+    const report = el('div', 'promptTags-operation-report');
+    const applied = result.applied?.length ?? 0;
+    const skipped = result.skipped ?? [];
+
+    if (!result.ok) {
+        report.append(el('strong', undefined, result.diverged ? 'Review required' : 'Text Completion update failed'));
+        report.append(el('span', undefined, result.error ?? 'The operation could not be completed.'));
+        return report;
+    }
+
+    if (operation === 'restore') {
+        report.append(el('strong', undefined, 'Restored the saved context template.'));
+        return report;
+    }
+    if (operation === 'remove') {
+        report.append(el('strong', undefined, 'Removed matching Prompt Tags wrappers.'));
+        return report;
+    }
+
+    const action = operation === 'copy' ? 'Tagged copy' : operation === 'remove' ? 'Tag removal' : 'Template update';
+    let summary;
+    if (!applied && !skipped.length && !result.changed) {
+        summary = `${action}: no sections changed.`;
+    } else {
+        const appliedLabel = `${applied} applied`;
+        const skippedLabel = `${skipped.length} skipped`;
+        summary = `${action}: ${appliedLabel}, ${skippedLabel}.`;
+    }
+    report.append(el('strong', undefined, summary));
+
+    if (skipped.length) {
+        const counts = new Map();
+        for (const entry of skipped) {
+            const label = skipLabels[entry.reason] ?? 'not updated';
+            counts.set(label, (counts.get(label) ?? 0) + 1);
+        }
+        const countText = [...counts.entries()].map(([label, count]) => `${count} ${label}`).join(', ');
+        report.append(el('span', undefined, ` Reasons: ${countText}.`));
+
+        const details = el('details', 'promptTags-operation-details');
+        details.append(el('summary', undefined, 'Show section details'));
+        const list = el('ul');
+        for (const entry of skipped) {
+            list.append(el('li', undefined, describeSkip(entry)));
+        }
+        details.append(list);
+        report.append(details);
+    }
+
+    return report;
+}
+
+/** Rows keep their refs while a profile is edited and are rebuilt only when the profile changes. */
 function buildSectionRow(section, rules, onEdit) {
     const wrapper = el('div', 'promptTags-section');
     const row = el('div', 'promptTags-row');
@@ -109,10 +227,12 @@ function buildSectionRow(section, rules, onEdit) {
     const hint = el('small', 'promptTags-hint');
     hint.id = `${MODULE_NAME}-${section.id}-hint`;
     hint.setAttribute('aria-live', 'polite');
+    const preview = el('small', 'promptTags-wrapper-preview');
+    preview.setAttribute('aria-live', 'off');
     tagInput.setAttribute('aria-describedby', hint.id);
     template.setAttribute('aria-describedby', hint.id);
 
-    wrapper.append(row, templateField, hint);
+    wrapper.append(row, templateField, hint, preview);
 
     const sync = () => {
         const rule = rules[section.id];
@@ -144,23 +264,29 @@ function buildSectionRow(section, rules, onEdit) {
             hint.textContent = '';
             hint.hidden = true;
         }
+
+        const wrapperText = rule.advanced
+            ? String(rule.template ?? '').split('{{content}}').join('…')
+            : `<${rule.tag || section.tag}> … </${rule.tag || section.tag}>`;
+        preview.textContent = `Preview: ${wrapperText}`;
+        preview.hidden = !rule.enabled || (rule.advanced && hasTemplateError) || (!rule.advanced && hasTagError);
     };
 
     checkbox.addEventListener('change', () => {
         rules[section.id].enabled = checkbox.checked;
-        onEdit();
+        onEdit('enabled');
         sync();
     });
 
     tagInput.addEventListener('input', () => {
         rules[section.id].tag = tagInput.value.trim();
-        onEdit();
+        onEdit('tag');
         sync();
     });
 
     template.addEventListener('input', () => {
         rules[section.id].template = template.value;
-        onEdit();
+        onEdit('template');
         sync();
     });
 
@@ -170,7 +296,7 @@ function buildSectionRow(section, rules, onEdit) {
         if (rule.advanced && !rule.template) {
             rule.template = `<${rule.tag || section.tag}>\n{{content}}\n</${rule.tag || section.tag}>`;
         }
-        onEdit();
+        onEdit('template');
         sync();
         (rule.advanced ? template : tagInput).focus();
     });
@@ -182,7 +308,7 @@ function buildSectionRow(section, rules, onEdit) {
 export function renderSettings() {
     const host = document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings');
     if (!host || document.getElementById(DRAWER_ID)) {
-        return;
+        return existingRefresh;
     }
 
     const drawer = el('div', 'inline-drawer');
@@ -238,12 +364,13 @@ export function renderSettings() {
     editorField.append(editorLabel, editorSelect);
 
     const profileActions = el('div', 'promptTags-actions promptTags-profile-actions');
-    const addButton = actionButton('New', 'fa-plus');
+    const addButton = actionButton('Duplicate', 'fa-copy');
     const renameButton = actionButton('Rename', 'fa-pencil');
+    const resetButton = actionButton('Reset', 'fa-rotate-left');
     const deleteButton = actionButton('Delete', 'fa-trash');
     const exportButton = actionButton('Export', 'fa-file-export');
     const importButton = actionButton('Import', 'fa-file-import');
-    profileActions.append(addButton, renameButton, deleteButton, exportButton, importButton);
+    profileActions.append(addButton, renameButton, resetButton, deleteButton, exportButton, importButton);
     editorRow.append(editorField, profileActions);
     profileSection.append(editorRow);
 
@@ -265,6 +392,7 @@ export function renderSettings() {
 
     const activeNote = el('p', 'promptTags-status');
     activeNote.setAttribute('aria-live', 'polite');
+    activeNote.tabIndex = -1;
     profileSection.append(activeNote);
     content.append(profileSection);
 
@@ -292,12 +420,17 @@ export function renderSettings() {
     const storyRow = el('div', 'promptTags-actions promptTags-story-actions');
     const presetButton = actionButton('Save tagged copy', 'fa-copy');
     const applyButton = actionButton('Update current template', 'fa-pen-to-square');
-    const restoreButton = actionButton('Restore previous template', 'fa-rotate-left');
-    storyRow.append(presetButton, applyButton, restoreButton);
+    const restoreButton = actionButton('Restore saved version', 'fa-rotate-left');
+    const removeButton = actionButton('Remove this profile\'s tags', 'fa-eraser');
+    storyRow.append(presetButton, applyButton, restoreButton, removeButton);
     textSection.append(storyRow);
 
-    const storyStatus = el('small', 'promptTags-note promptTags-story-status');
+    const storyRecoveryNote = el('small', 'promptTags-note promptTags-story-recovery');
+    textSection.append(storyRecoveryNote);
+    const storyStatus = el('div', 'promptTags-status promptTags-story-status');
+    storyStatus.setAttribute('role', 'status');
     storyStatus.setAttribute('aria-live', 'polite');
+    storyStatus.hidden = true;
     textSection.append(storyStatus);
     content.append(textSection);
 
@@ -305,6 +438,10 @@ export function renderSettings() {
     let editingProfile = resolveProfile().name;
     let sectionRefs = [];
     let groupRefs = [];
+    let builtForProfile = null;
+    const groupOpenState = new Map();
+    let storyOperation = null;
+    let conflictSignature = '';
 
     const ensureEditingProfile = () => {
         if (!listProfiles().includes(editingProfile)) {
@@ -321,16 +458,24 @@ export function renderSettings() {
     };
 
     const rebuildSections = () => {
-        sectionHost.replaceChildren();
-        sectionRefs = [];
-        groupRefs = [];
-
         const rules = getEditableRules(editingProfile);
         if (!rules) {
             return;
         }
 
         sectionTitle.textContent = `Sections in “${editingProfile}”`;
+
+        if (builtForProfile === editingProfile && sectionRefs.length) {
+            for (const row of sectionRefs) {
+                row.sync();
+            }
+            updateGroupCounts();
+            return;
+        }
+
+        sectionHost.replaceChildren();
+        sectionRefs = [];
+        groupRefs = [];
 
         for (const group of GROUPS) {
             const members = SECTIONS.filter(section => section.group === group.id);
@@ -339,7 +484,8 @@ export function renderSettings() {
             }
 
             const details = el('details', 'promptTags-group');
-            details.open = group.id === 'character';
+            details.open = groupOpenState.has(group.id) ? groupOpenState.get(group.id) : group.id === 'character';
+            details.addEventListener('toggle', () => groupOpenState.set(group.id, details.open));
             const summary = el('summary', 'promptTags-group-summary');
             const groupLabel = el('span', 'promptTags-group-label', group.label);
             const count = el('span', 'promptTags-group-count');
@@ -347,11 +493,52 @@ export function renderSettings() {
             details.append(summary);
 
             const groupBody = el('div', 'promptTags-group-body');
+            const groupActions = el('div', 'promptTags-actions promptTags-group-actions');
+            const enableAllButton = actionButton('Enable all', 'fa-check');
+            const disableAllButton = actionButton('Disable all', 'fa-xmark');
+            const resetGroupButton = actionButton('Reset group', 'fa-rotate-left');
+            groupActions.append(enableAllButton, disableAllButton, resetGroupButton);
+            groupBody.append(groupActions);
+
+            const updateGroup = (operation) => {
+                const defaults = operation === 'reset' ? createDefaultRules() : null;
+                for (const section of members) {
+                    if (operation === 'reset') {
+                        Object.assign(rules[section.id], defaults[section.id]);
+                    } else {
+                        rules[section.id].enabled = operation === 'enable';
+                    }
+                }
+                save();
+                for (const row of sectionRefs) {
+                    row.sync();
+                }
+                updateGroupCounts();
+                storyOperation = null;
+                renderRecoveryControls();
+                conflictSignature = '';
+                renderConflicts();
+            };
+            enableAllButton.addEventListener('click', () => updateGroup('enable'));
+            disableAllButton.addEventListener('click', () => updateGroup('disable'));
+            resetGroupButton.addEventListener('click', () => {
+                runAsyncAction(resetGroupButton, async () => {
+                    if (await confirmAction('Reset section group', `Reset all settings in “${group.label}” to their defaults?`)) {
+                        updateGroup('reset');
+                    }
+                });
+            });
+
             for (const section of members) {
-                const row = buildSectionRow(section, rules, () => {
+                const row = buildSectionRow(section, rules, (kind) => {
                     save();
                     updateGroupCounts();
-                    renderConflicts();
+                    storyOperation = null;
+                    renderRecoveryControls();
+                    if (kind === 'enabled') {
+                        conflictSignature = '';
+                        renderConflicts();
+                    }
                 });
                 groupBody.append(row.wrapper);
                 sectionRefs.push(row);
@@ -362,25 +549,52 @@ export function renderSettings() {
         }
 
         updateGroupCounts();
+        builtForProfile = editingProfile;
     };
 
     function renderConflicts() {
-        const rules = getEditableRules(editingProfile) ?? {};
+        const settings = getSettings();
+        const resolved = resolveProfile();
+        const rules = getEditableRules(resolved.name) ?? {};
         const conflicts = detectLiveConflicts(rules);
+
+        const signature = JSON.stringify({
+            enabled: settings.enabled,
+            profile: resolved.name,
+            scope: resolved.scope,
+            editingProfile,
+            conflicts,
+        });
+        if (signature === conflictSignature) {
+            return;
+        }
+        conflictSignature = signature;
         conflictBox.replaceChildren();
+
+        const inactivePrefix = settings.enabled ? '' : 'Preview while Prompt Tags is disabled: ';
+        const profilePrefix = editingProfile === resolved.name ? '' : `Active profile “${resolved.name}”: `;
 
         for (const conflict of conflicts) {
             const item = el('div', 'promptTags-conflict');
             const icon = el('i', 'fa-solid fa-triangle-exclamation');
             icon.setAttribute('aria-hidden', 'true');
-            item.append(icon, el('span', undefined, conflict.message));
+            item.append(icon, el('span', undefined, `${inactivePrefix}${profilePrefix}${conflict.message}`));
 
             if (conflict.fix) {
-                const fixButton = actionButton('Reset format', undefined, 'promptTags-fix');
+                const resetLabels = {
+                    wi_format: 'World Info Format',
+                    personality_format: 'Personality Format',
+                    scenario_format: 'Scenario Format',
+                };
+                const label = `Reset ${resetLabels[conflict.fix] ?? 'format'}`;
+                const fixButton = actionButton(label, undefined, 'promptTags-fix');
+                fixButton.setAttribute('aria-label', label);
                 fixButton.addEventListener('click', () => {
                     if (applyFix(conflict.fix)) {
                         toast('Reset the overlapping format.', 'success');
+                        conflictSignature = '';
                         renderConflicts();
+                        activeNote.focus();
                     }
                 });
                 item.append(fixButton);
@@ -404,11 +618,55 @@ export function renderSettings() {
         }
     }
 
+    function setAssignmentSelect(select, state) {
+        fillProfileSelect(select, { includeInherit: true });
+        if (state.assigned && !state.valid) {
+            const option = el('option', undefined, `Unavailable profile: ${state.reference}`);
+            option.value = INVALID_ASSIGNMENT;
+            option.title = 'Choose Use inherited profile to clear this assignment.';
+            select.append(option);
+            select.value = INVALID_ASSIGNMENT;
+            return;
+        }
+        select.value = state.profileName || INHERIT;
+    }
+
+    function renderStoryOperation() {
+        storyStatus.replaceChildren();
+        if (!storyOperation) {
+            storyStatus.hidden = true;
+            return;
+        }
+        storyStatus.append(buildStoryReport(storyOperation.result, storyOperation.operation));
+        storyStatus.hidden = false;
+    }
+
+    function renderRecoveryControls() {
+        const rules = getEditableRules(editingProfile) ?? {};
+        const recovery = getRecoveryState(rules);
+        restoreButton.disabled = !recovery.hasBackup;
+        restoreButton.dataset.promptTagsDisabled = String(restoreButton.disabled);
+        removeButton.disabled = !recovery.canRemove;
+        removeButton.dataset.promptTagsDisabled = String(removeButton.disabled);
+
+        if (!recovery.hasBackup && !recovery.canRemove) {
+            storyRecoveryNote.textContent = 'No saved version or matching wrappers are available for this preset.';
+        } else if (recovery.diverged) {
+            storyRecoveryNote.textContent = 'The current template changed after tagging. Review it before restoring; tag removal keeps other edits.';
+        } else if (recovery.hasBackup) {
+            storyRecoveryNote.textContent = 'A saved version for the active context preset is available.';
+        } else {
+            storyRecoveryNote.textContent = 'No saved version is available. You can remove matching wrappers from the current template.';
+        }
+    }
+
     function refresh() {
         ensureEditingProfile();
         const settings = getSettings();
         const ctx = SillyTavern.getContext();
         const resolved = resolveProfile();
+        const characterState = getAssignmentState('character');
+        const chatState = getAssignmentState('chat');
 
         enabledBox.checked = !!settings.enabled;
 
@@ -418,88 +676,122 @@ export function renderSettings() {
         fillProfileSelect(defaultSelect);
         defaultSelect.value = settings.activeProfile;
 
-        fillProfileSelect(characterSelect, { includeInherit: true });
-        fillProfileSelect(chatSelect, { includeInherit: true });
-
         const character = ctx.characters?.[ctx.characterId];
-        characterSelect.value = character?.data?.extensions?.[MODULE_NAME]?.profile ?? INHERIT;
+        setAssignmentSelect(characterSelect, character ? characterState : { assigned: false, valid: true, profileName: '' });
         characterSelect.disabled = !character;
-        chatSelect.value = ctx.chatMetadata?.[MODULE_NAME]?.profile ?? INHERIT;
+        characterSelect.dataset.promptTagsDisabled = String(!character);
+        setAssignmentSelect(chatSelect, chatState);
         chatSelect.disabled = !ctx.chatMetadata;
+        chatSelect.dataset.promptTagsDisabled = String(!ctx.chatMetadata);
 
         const statusText = {
             chat: `Using “${resolved.name}” for this chat through a chat override.`,
             character: `Using “${resolved.name}” through this character's override.`,
             global: `Using “${resolved.name}” as the default profile.`,
         }[resolved.scope];
-        activeNote.textContent = editingProfile === resolved.name
+        const invalidAssignments = [characterState, chatState].filter(state => state.assigned && !state.valid);
+        const invalidNote = invalidAssignments.length
+            ? ` An override references an unavailable profile (${invalidAssignments.map(state => `“${state.reference}”`).join(', ')}); choose “Use inherited profile” to clear it.`
+            : '';
+        activeNote.textContent = (editingProfile === resolved.name
             ? statusText
-            : `${statusText} Editing “${editingProfile}”.`;
+            : `${statusText} Editing “${editingProfile}”.`) + invalidNote;
 
         deleteButton.disabled = listProfiles().length <= 1;
-        restoreButton.disabled = !hasBackup();
-        storyStatus.textContent = hasBackup()
-            ? 'The previous context template is available to restore.'
-            : 'No previous context template is stored.';
+        deleteButton.dataset.promptTagsDisabled = String(deleteButton.disabled);
+        renderRecoveryControls();
 
         rebuildSections();
         renderConflicts();
+        renderStoryOperation();
     }
 
     enabledBox.addEventListener('change', () => {
         setEnabled(enabledBox.checked);
+        conflictSignature = '';
+        storyOperation = null;
+        refresh();
     });
 
     editorSelect.addEventListener('change', () => {
         editingProfile = editorSelect.value;
+        storyOperation = null;
         refresh();
     });
 
     defaultSelect.addEventListener('change', () => {
         setActiveProfile(defaultSelect.value);
         editingProfile = defaultSelect.value;
+        conflictSignature = '';
+        storyOperation = null;
         refresh();
     });
 
-    addButton.addEventListener('click', async () => {
-        const name = await promptForText('Name the new profile (copies the current settings)', '');
-        if (!name) {
-            return;
-        }
-        if (!createProfile(name, editingProfile)) {
-            toast('A profile with that name already exists.', 'warning');
-            return;
-        }
-        editingProfile = name;
-        refresh();
+    addButton.addEventListener('click', () => {
+        runAsyncAction(addButton, async () => {
+            const name = await promptForText('Name the duplicate profile', `${editingProfile} copy`);
+            if (!name) {
+                return;
+            }
+            if (!createProfile(name, editingProfile)) {
+                toast('A profile with that name already exists.', 'warning');
+                return;
+            }
+            editingProfile = name;
+            refresh();
+        });
     });
 
-    renameButton.addEventListener('click', async () => {
-        const current = editingProfile;
-        const name = await promptForText('Rename this profile', current);
-        if (!name || name === current) {
-            return;
-        }
-        if (!renameProfile(current, name)) {
-            toast('A profile with that name already exists.', 'warning');
-            return;
-        }
-        editingProfile = name;
-        refresh();
+    resetButton.addEventListener('click', () => {
+        runAsyncAction(resetButton, async () => {
+            if (!await confirmAction('Reset profile', `Reset “${editingProfile}” to the shipped defaults?`)) {
+                return;
+            }
+            const rules = getEditableRules(editingProfile);
+            const defaults = createDefaultRules();
+            for (const section of SECTIONS) {
+                Object.assign(rules[section.id], defaults[section.id]);
+            }
+            save();
+            storyOperation = null;
+            conflictSignature = '';
+            toast(`Reset “${editingProfile}”.`, 'success');
+            refresh();
+        });
     });
 
-    deleteButton.addEventListener('click', async () => {
-        const current = editingProfile;
-        if (!await confirmAction(`Delete the profile “${current}”? This cannot be undone.`)) {
-            return;
-        }
-        if (!deleteProfile(current)) {
-            toast('Keep at least one profile.', 'warning');
-            return;
-        }
-        toast(`Deleted “${current}”.`, 'success');
-        editingProfile = resolveProfile().name;
-        refresh();
+    renameButton.addEventListener('click', () => {
+        runAsyncAction(renameButton, async () => {
+            const current = editingProfile;
+            const name = await promptForText('Rename this profile', current);
+            if (!name || name === current) {
+                return;
+            }
+            if (!renameProfile(current, name)) {
+                toast('A profile with that name already exists.', 'warning');
+                return;
+            }
+            editingProfile = name;
+            refresh();
+        });
+    });
+
+    deleteButton.addEventListener('click', () => {
+        runAsyncAction(deleteButton, async () => {
+            const current = editingProfile;
+            if (!await confirmAction('Delete profile', `Delete the profile “${current}”? This cannot be undone.`)) {
+                return;
+            }
+            if (!deleteProfile(current)) {
+                toast('Keep at least one profile.', 'warning');
+                return;
+            }
+            toast(`Deleted “${current}”.`, 'success');
+            editingProfile = resolveProfile().name;
+            conflictSignature = '';
+            storyOperation = null;
+            refresh();
+        });
     });
 
     exportButton.addEventListener('click', () => {
@@ -516,85 +808,174 @@ export function renderSettings() {
         const picker = el('input');
         picker.type = 'file';
         picker.accept = 'application/json,.json';
-        picker.addEventListener('change', async () => {
-            const file = picker.files?.[0];
-            if (!file) {
-                return;
-            }
-            const { imported, error } = importProfiles(await file.text());
-            if (error) {
-                toast(error, 'error');
-                return;
-            }
-            const noun = imported.length === 1 ? 'profile' : 'profiles';
-            toast(`Imported ${imported.length} ${noun}.`, 'success');
-            editingProfile = imported[0] ?? editingProfile;
-            refresh();
+        picker.addEventListener('change', () => {
+            runAsyncAction(importButton, async () => {
+                const file = picker.files?.[0];
+                if (!file) {
+                    return;
+                }
+                if (file.size > MAX_IMPORT_BYTES) {
+                    toast('That import is too large. Choose a file smaller than 1 MB.', 'error');
+                    return;
+                }
+                const result = importProfiles(await file.text());
+                if (result.error) {
+                    toast(result.error, 'error');
+                    return;
+                }
+                const noun = result.imported.length === 1 ? 'profile' : 'profiles';
+                if (result.rejected.length) {
+                    toast(`Imported ${result.imported.length} ${noun}; rejected ${result.rejected.length} invalid profile(s).`, 'warning');
+                } else {
+                    toast(`Imported ${result.imported.length} ${noun}.`, 'success');
+                }
+                editingProfile = result.imported[0] ?? editingProfile;
+                refresh();
+            });
         });
         picker.click();
     });
 
-    characterSelect.addEventListener('change', async () => {
-        await setCharacterProfile(characterSelect.value);
-        editingProfile = characterSelect.value || resolveProfile().name;
-        refresh();
+    characterSelect.addEventListener('change', () => {
+        runAsyncAction(characterSelect, async () => {
+            const value = characterSelect.value === INVALID_ASSIGNMENT ? INHERIT : characterSelect.value;
+            if (!await setCharacterProfile(value)) {
+                throw new Error('The current character is unavailable.');
+            }
+            editingProfile = value || resolveProfile().name;
+            conflictSignature = '';
+            storyOperation = null;
+            refresh();
+        });
     });
 
     chatSelect.addEventListener('change', () => {
-        setChatProfile(chatSelect.value);
-        editingProfile = chatSelect.value || resolveProfile().name;
+        const value = chatSelect.value === INVALID_ASSIGNMENT ? INHERIT : chatSelect.value;
+        if (!setChatProfile(value)) {
+            toast('The current chat is unavailable.', 'error');
+            refresh();
+            return;
+        }
+        editingProfile = value || resolveProfile().name;
+        conflictSignature = '';
+        storyOperation = null;
         refresh();
     });
 
     applyButton.addEventListener('click', () => {
-        const rules = getEditableRules(editingProfile) ?? {};
-        const result = applyTags(rules);
+        runAsyncAction(applyButton, async () => {
+            const rules = getEditableRules(editingProfile) ?? {};
+            let result = applyTags(rules);
 
-        if (!result.ok) {
-            toast(result.error, 'error');
-            return;
-        }
-        if (!result.changed) {
-            toast('The current context template already has these tags.', 'info');
-        } else {
-            const noun = result.applied.length === 1 ? 'section' : 'sections';
-            toast(`Tagged ${result.applied.length} ${noun} in the current template.`, 'success');
-        }
-        if (result.skipped.length) {
-            console.info('[Prompt Tags] Sections not updated in the context template:\n' + result.skipped.map(describeSkip).join('\n'));
-        }
-        refresh();
+            if (result.diverged) {
+                const proceed = await confirmAction(
+                    'Review context template',
+                    'The template changed after Prompt Tags saved it. Updating may overwrite those edits. Continue? Tag removal is safer when you want to keep them.',
+                );
+                if (!proceed) {
+                    storyOperation = { result, operation: 'update' };
+                    renderStoryOperation();
+                    return;
+                }
+                result = applyTags(rules, { force: true });
+            }
+
+            storyOperation = { result, operation: 'update' };
+            if (!result.ok) {
+                toast(result.error, 'error');
+            } else if (result.changed) {
+                toast(`Updated ${result.applied.length} section(s) in the current template.`, 'success');
+            } else {
+                toast('The current context template did not change.', 'info');
+            }
+            if (result.skipped?.length) {
+                console.info('[Prompt Tags] Sections not updated in the context template:\n' + result.skipped.map(describeSkip).join('\n'));
+            }
+            refresh();
+        });
     });
 
     restoreButton.addEventListener('click', () => {
-        const rules = getEditableRules(editingProfile) ?? {};
-        const result = restore(rules);
-        if (!result.ok) {
-            toast(result.error, 'warning');
-            return;
-        }
-        toast(result.exact ? 'Restored the previous context template.' : 'Removed this profile\'s tags from the template.', 'success');
-        refresh();
+        runAsyncAction(restoreButton, async () => {
+            const rules = getEditableRules(editingProfile) ?? {};
+            const state = getRecoveryState(rules);
+            let result;
+            if (state.diverged) {
+                const proceed = await confirmAction(
+                    'Restore saved version',
+                    'The current template changed after tagging. Restoring will replace those edits. Continue?',
+                );
+                if (!proceed) {
+                    result = { ok: false, diverged: true, error: 'Restore cancelled. The current template was not changed.' };
+                } else {
+                    result = restore(rules, { force: true });
+                }
+            } else {
+                result = restore(rules);
+            }
+            storyOperation = { result, operation: 'restore' };
+            if (!result.ok) {
+                toast(result.error, 'warning');
+            } else {
+                toast('Restored the saved context template.', 'success');
+            }
+            refresh();
+        });
     });
 
-    presetButton.addEventListener('click', async () => {
-        const name = await promptForText('Name the tagged context preset', '');
-        if (!name) {
-            return;
-        }
-        const rules = getEditableRules(editingProfile) ?? {};
-        const result = await saveAsPreset(name, rules);
-        if (!result.ok) {
-            toast(result.error, 'error');
-            return;
-        }
-        toast(`Saved the context preset “${result.name}”.`, 'success');
+    removeButton.addEventListener('click', () => {
+        runAsyncAction(removeButton, async () => {
+            const rules = getEditableRules(editingProfile) ?? {};
+            const result = removeTags(rules);
+            storyOperation = { result, operation: 'remove' };
+            if (!result.ok) {
+                toast(result.error, 'warning');
+            } else {
+                toast('Removed this profile’s tags from the current template.', 'success');
+            }
+            refresh();
+        });
+    });
+
+    presetButton.addEventListener('click', () => {
+        runAsyncAction(presetButton, async () => {
+            const rules = getEditableRules(editingProfile) ?? {};
+            let initial = '';
+            while (true) {
+                const name = await promptForText('Name the tagged context preset', initial);
+                if (!name) {
+                    return;
+                }
+                const result = await saveAsPreset(name, rules);
+                if (result.code === 'preset-collision') {
+                    storyOperation = { result, operation: 'copy' };
+                    renderStoryOperation();
+                    toast(result.error, 'warning');
+                    initial = result.suggestedName;
+                    continue;
+                }
+                storyOperation = { result, operation: 'copy' };
+                if (!result.ok) {
+                    toast(result.error, 'error');
+                    renderStoryOperation();
+                    return;
+                }
+                toast(`Saved the context preset “${result.name}”.`, 'success');
+                if (result.skipped?.length) {
+                    console.info('[Prompt Tags] Sections not updated in the saved context preset:\n' + result.skipped.map(describeSkip).join('\n'));
+                }
+                refresh();
+                return;
+            }
+        });
     });
 
     refresh();
+    existingRefresh = refresh;
     return refresh;
 }
 
 export function removeSettings() {
     document.getElementById(DRAWER_ID)?.remove();
+    existingRefresh = null;
 }

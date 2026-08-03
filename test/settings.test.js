@@ -140,3 +140,98 @@ test('rejects files that are not a Prompt Tags export', () => {
     assert.match(settings.importProfiles('not json').error, /valid JSON/);
     assert.match(settings.importProfiles('{"format":"something-else"}').error, /not a Prompt Tags export/);
 });
+
+test('profile IDs keep chat and character assignments stable across rename', async () => {
+    stubContext();
+    settings.getSettings();
+    settings.createProfile('Scoped');
+    const scopedId = settings.getSettings().profiles.Scoped.id;
+
+    settings.setChatProfile('Scoped');
+    await settings.setCharacterProfile('Scoped');
+    assert.equal(settings.getSettings().profiles.Scoped.id, scopedId);
+    assert.deepEqual(settings.resolveProfile(), { name: 'Scoped', scope: 'chat' });
+
+    assert.equal(settings.renameProfile('Scoped', 'Renamed'), true);
+    assert.equal(settings.getSettings().profiles.Renamed.id, scopedId);
+    assert.deepEqual(settings.resolveProfile(), { name: 'Renamed', scope: 'chat' });
+    assert.equal(settings.getAssignmentState('chat').profileId, scopedId);
+    assert.equal(settings.getAssignmentState('character').profileId, scopedId);
+});
+
+test('deleted profile IDs and legacy names cannot reactivate a recreated profile', () => {
+    const state = stubContext();
+    settings.getSettings();
+    settings.createProfile('Scoped');
+    settings.setChatProfile('Scoped');
+    const oldId = settings.getSettings().profiles.Scoped.id;
+
+    assert.equal(settings.deleteProfile('Scoped'), true);
+    settings.createProfile('Scoped');
+    assert.notEqual(settings.getSettings().profiles.Scoped.id, oldId);
+    assert.deepEqual(settings.resolveProfile(), { name: 'Default', scope: 'global' });
+    assert.equal(settings.getAssignmentState('chat').valid, false);
+    assert.equal(state.chatMetadata[MODULE_NAME].profileId, oldId);
+});
+
+test('legacy name assignments migrate through rename aliases', () => {
+    const state = stubContext();
+    settings.getSettings();
+    settings.createProfile('Scoped');
+    state.chatMetadata[MODULE_NAME] = { profile: 'Scoped' };
+    assert.equal(settings.renameProfile('Scoped', 'Renamed'), true);
+
+    assert.deepEqual(settings.resolveProfile(), { name: 'Renamed', scope: 'chat' });
+    assert.equal(typeof state.chatMetadata[MODULE_NAME].profileId, 'string');
+    assert.equal('profile' in state.chatMetadata[MODULE_NAME], false);
+});
+
+test('strict import rejects malformed shapes and reports per-profile reasons', () => {
+    stubContext();
+    settings.getSettings();
+
+    const malformed = settings.importProfiles(JSON.stringify({
+        format: 'sillybunny-prompt-tags',
+        version: 1,
+        profiles: {
+            '': { rules: {} },
+            StringProfile: 'ab',
+            NullRules: { rules: null },
+            BadField: { rules: { personaDescription: { enabled: 'yes' } } },
+            FutureOnly: { rules: { futureSection: { enabled: true } } },
+        },
+    }));
+
+    assert.equal(malformed.imported.length, 1);
+    assert.equal(malformed.error, null);
+    assert.equal(malformed.rejected.length, 4);
+    assert.equal(Object.hasOwn(settings.getSettings().profiles, 'futureSection'), false);
+
+    assert.equal(settings.importProfiles(JSON.stringify({
+        format: 'sillybunny-prompt-tags',
+        version: 1,
+        profiles: 'ab',
+    })).imported.length, 0);
+    assert.equal(settings.importProfiles(JSON.stringify({
+        format: 'sillybunny-prompt-tags',
+        version: 99,
+        profiles: {},
+    })).imported.length, 0);
+});
+
+test('malformed stored profiles are healed without throwing', () => {
+    const state = stubContext();
+    state.extensionSettings[MODULE_NAME] = {
+        enabled: true,
+        activeProfile: 'Broken',
+        profiles: {
+            Broken: 'not an object',
+            EmptyRules: { rules: null },
+        },
+    };
+
+    assert.doesNotThrow(() => settings.getSettings());
+    assert.doesNotThrow(() => settings.getEditableRules('EmptyRules'));
+    assert.equal(settings.getEditableRules('EmptyRules').personaDescription.tag, 'persona');
+    assert.ok(state.saves > 0);
+});

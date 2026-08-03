@@ -186,6 +186,10 @@
     padding: 0.05rem 0 0.65rem;
 }
 
+#promptTags-drawer .promptTags-group-actions {
+    margin: 0 0 0.35rem;
+}
+
 #promptTags-drawer .promptTags-section {
     padding: 0.42rem 0;
 }
@@ -245,6 +249,16 @@
     line-height: 1.4;
 }
 
+#promptTags-drawer .promptTags-wrapper-preview {
+    display: block;
+    margin: 0.3rem 0 0 1.65rem;
+    font-family: var(--monoFontFamily, ui-monospace, monospace);
+    font-size: 0.85rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    opacity: 0.78;
+}
+
 #promptTags-drawer .promptTags-conflicts:not(:empty) {
     margin-top: 0.75rem;
 }
@@ -280,6 +294,35 @@
     margin-top: 0.5rem;
 }
 
+#promptTags-drawer .promptTags-operation-report {
+    display: grid;
+    gap: 0.25rem;
+}
+
+#promptTags-drawer .promptTags-operation-report strong {
+    font-weight: 600;
+}
+
+#promptTags-drawer .promptTags-operation-details {
+    margin-top: 0.25rem;
+}
+
+#promptTags-drawer .promptTags-operation-details ul {
+    margin: 0.35rem 0 0;
+    padding-left: 1.25rem;
+}
+
+@media (pointer: coarse) {
+    #promptTags-drawer .promptTags-button,
+    #promptTags-drawer :is(select, input:not([type="checkbox"]), textarea) {
+        min-height: 2.75rem;
+    }
+
+    #promptTags-drawer .promptTags-template {
+        min-height: 7rem;
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     #promptTags-drawer .promptTags-button {
         transition: none;
@@ -309,7 +352,8 @@
     }
 
     #promptTags-drawer .promptTags-template-field,
-    #promptTags-drawer .promptTags-hint {
+    #promptTags-drawer .promptTags-hint,
+    #promptTags-drawer .promptTags-wrapper-preview {
         margin-left: 0;
     }
 

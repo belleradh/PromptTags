@@ -72,9 +72,11 @@ SillyBunny macros such as `{{char}}` and `{{user}}` work inside a custom wrapper
 
 The Character & World group starts open. Instructions, Injected Blocks, and Advanced stay collapsed until you need them.
 
+Each group has enable-all, disable-all, and confirmed reset actions. Custom wrappers show a compact preview of the configured opening and closing text without expanding macros or inserting section content.
+
 ## Profiles and overrides
 
-A profile is a named set of section rules. A new profile starts as a copy of the profile you are editing. Use the profile editor to create, rename, import, export, or delete profiles.
+A profile is a named set of section rules with an internal immutable ID. **Duplicate** starts a new profile as a copy of the profile you are editing, and **Reset** returns the current profile to the shipped defaults. Use the profile editor to rename, import, export, or delete profiles as well. Renaming keeps existing chat and character assignments; deleting one makes old assignments inherit instead of allowing a later profile with the same name to reactivate them.
 
 You can assign profiles at three levels:
 
@@ -84,21 +86,22 @@ You can assign profiles at three levels:
 
 Chat overrides take priority over character overrides. Character overrides take priority over the default. The status below the selectors shows which profile SillyBunny is currently using and which profile you are editing.
 
-Exports are JSON files that contain all profiles. Importing a file never overwrites a profile with the same name; the imported profile receives a numbered suffix instead.
+Exports are versioned JSON files that contain all profiles. Importing accepts current and v1 exports, rejects malformed profiles with a per-profile reason, and never overwrites a profile with the same name; the imported profile receives a numbered suffix instead.
 
 ## Text Completion
 
 Text Completion builds its prompt from the active context template. Prompt Tags offers three ways to work with it:
 
-- **Save tagged copy** creates a new context preset and leaves the active preset unchanged.
-- **Update current template** adds the edited profile's tags to the active template and stores the previous template for recovery.
-- **Restore previous template** restores that saved copy. If no copy is available, Prompt Tags removes wrappers that match the edited profile.
+- **Save tagged copy** creates a new context preset and leaves the active preset unchanged. Existing names, including case- or accent-equivalent names, are refused.
+- **Update current template** adds the edited profile's tags to the active preset and stores the first untagged template for recovery. Repeated updates keep that original baseline.
+- **Restore saved version** restores a saved copy only when it belongs to the active preset. If the template changed after tagging, Prompt Tags asks before replacing it.
+- **Remove this profile's tags** strips matching wrappers without replacing unrelated manual edits. It is also available when no saved copy exists.
 
-Existing `{{#if}}` guards stay in place, so empty sections still render nothing. If a template omits a section or uses the same variable more than once, Prompt Tags leaves that section alone and records the reason in the browser console.
+Existing `{{#if}}` guards stay in place, so empty sections still render nothing. If a template omits a section or uses the same variable more than once, Prompt Tags leaves that section alone and reports the reason inline (with a console diagnostic for troubleshooting).
 
 ## Conflicting formatting
 
-SillyBunny can also format World Info, Personality, and Scenario. If one of those settings would create nested wrappers, Prompt Tags shows a warning. **Reset format** restores the overlapping setting to its SillyBunny default.
+SillyBunny can also format World Info, Personality, and Scenario. If one of those settings would create nested wrappers, Prompt Tags shows a warning. **Reset World Info Format**, **Reset Personality Format**, or **Reset Scenario Format** restores the overlapping setting to its SillyBunny default.
 
 Prompt Tags also warns when the active context template adds Markdown headings around sections. It does not remove those headings automatically.
 

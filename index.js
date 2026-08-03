@@ -1,11 +1,11 @@
 import { installHook, uninstallHook } from './src/hook.js';
-import { registerCommands } from './src/commands.js';
+import { registerCommands, setCommandsActive } from './src/commands.js';
 import { removeSettings, renderSettings } from './src/ui.js';
 import { getSettings } from './src/settings.js';
 
 let refresh = () => {};
-let commandsRegistered = false;
 const subscriptions = [];
+let initialized = false;
 
 function subscribe(eventType, handler) {
     if (!eventType) {
@@ -17,26 +17,43 @@ function subscribe(eventType, handler) {
 }
 
 export function init() {
+    if (initialized) {
+        const renderedRefresh = renderSettings();
+        if (typeof renderedRefresh === 'function') {
+            refresh = renderedRefresh;
+        }
+        registerCommands(() => refresh());
+        installHook();
+        return;
+    }
+
+    initialized = true;
+    setCommandsActive(true);
     const ctx = SillyTavern.getContext();
     const events = ctx.eventTypes;
 
     getSettings();
-    refresh = renderSettings() ?? (() => {});
-
-    if (!commandsRegistered) {
-        registerCommands(() => refresh());
-        commandsRegistered = true;
+    const renderedRefresh = renderSettings();
+    if (typeof renderedRefresh === 'function') {
+        refresh = renderedRefresh;
     }
+
+    registerCommands(() => refresh());
 
     installHook();
 
     // The prompt manager is built lazily, so it may not exist yet when the app boots on
     // Text Completion. Re-attempting is cheap and idempotent.
-    const retry = () => installHook();
+    const retry = () => {
+        installHook();
+        registerCommands(() => refresh());
+        refresh();
+    };
     subscribe(events.APP_READY, retry);
     subscribe(events.MAIN_API_CHANGED, retry);
     subscribe(events.CHATCOMPLETION_SOURCE_CHANGED, retry);
     subscribe(events.SETTINGS_UPDATED, retry);
+    subscribe(events.PRESET_CHANGED, retry);
 
     // Character and chat scoped profiles change what is in force.
     subscribe(events.CHAT_CHANGED, () => {
@@ -46,6 +63,12 @@ export function init() {
 }
 
 export function deactivate() {
+    if (!initialized) {
+        return;
+    }
+
+    initialized = false;
+    setCommandsActive(false);
     uninstallHook();
     removeSettings();
 

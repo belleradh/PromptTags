@@ -97,10 +97,12 @@ export function applyFix(fix) {
         [FIX_PERSONALITY_FORMAT]: '#personality_format_textarea',
         [FIX_SCENARIO_FORMAT]: '#scenario_format_textarea',
     }[fix];
-    const input = inputId && document.querySelector(inputId);
+    const input = inputId && typeof document !== 'undefined' ? document.querySelector(inputId) : null;
     if (input) {
         input.value = settings[fix];
-        input.dispatchEvent(new Event('input', { bubbles: true }));
+        if (typeof Event === 'function') {
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
     }
 
     ctx.saveSettingsDebounced();
