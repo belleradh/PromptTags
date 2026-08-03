@@ -318,6 +318,41 @@
     opacity: 0.72;
 }
 
+#promptTags-drawer .promptTags-preset-summary {
+    justify-content: normal;
+}
+
+#promptTags-drawer .promptTags-preset-summary-content {
+    display: grid;
+    flex: 1 1 0;
+    min-width: 0;
+    gap: 0.15rem;
+}
+
+#promptTags-drawer .promptTags-preset-summary .promptTags-group-label,
+#promptTags-drawer .promptTags-preset-summary .promptTags-group-count {
+    overflow-wrap: anywhere;
+}
+
+#promptTags-drawer .promptTags-preset-disclosure {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    opacity: 0.82;
+    white-space: nowrap;
+}
+
+#promptTags-drawer .promptTags-preset-disclosure i {
+    transform: rotate(0deg);
+}
+
+#promptTags-drawer .promptTags-preset-sections .promptTags-group[open] .promptTags-preset-disclosure i {
+    transform: rotate(90deg);
+}
+
 #promptTags-drawer .promptTags-group-body {
     padding: 0.05rem 0 0.65rem;
 }

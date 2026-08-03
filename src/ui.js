@@ -823,12 +823,26 @@ export function renderSettings() {
         const details = el('details', 'promptTags-group');
         const openKey = '__preset__';
         details.open = groupOpenState.has(openKey) ? groupOpenState.get(openKey) : false;
-        details.addEventListener('toggle', () => groupOpenState.set(openKey, details.open));
 
-        const summary = el('summary', 'promptTags-group-summary');
-        summary.append(el('span', 'promptTags-group-label', `Prompts in “${presetName}”`));
+        const summary = el('summary', 'promptTags-group-summary promptTags-preset-summary');
+        const summaryContent = el('span', 'promptTags-preset-summary-content');
+        summaryContent.append(el('span', 'promptTags-group-label', `Prompts in “${presetName}”`));
         presetCountRef = el('span', 'promptTags-group-count');
-        summary.append(presetCountRef);
+        summaryContent.append(presetCountRef);
+        const disclosure = el('span', 'promptTags-preset-disclosure');
+        const disclosureLabel = el('span', 'promptTags-preset-disclosure-label');
+        const disclosureIcon = el('i', 'fa-solid fa-chevron-right');
+        disclosureIcon.setAttribute('aria-hidden', 'true');
+        disclosure.append(disclosureLabel, disclosureIcon);
+        summary.append(summaryContent, disclosure);
+        const updatePresetDisclosure = () => {
+            disclosureLabel.textContent = details.open ? 'Hide prompts' : 'Show prompts';
+        };
+        details.addEventListener('toggle', () => {
+            groupOpenState.set(openKey, details.open);
+            updatePresetDisclosure();
+        });
+        updatePresetDisclosure();
         details.append(summary);
 
         const groupBody = el('div', 'promptTags-group-body');

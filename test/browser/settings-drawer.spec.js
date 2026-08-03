@@ -37,6 +37,25 @@ test('drawer stays open with the host delegated toggle', async ({ page }) => {
     await expect(chevron).toHaveClass(/fa-circle-chevron-down/);
 });
 
+test('preset prompt disclosure has a visible action and supports keyboard toggling', async ({ page }) => {
+    await openDrawer(page);
+
+    const presetGroup = page.locator('.promptTags-preset-overrides details.promptTags-group');
+    const summary = presetGroup.locator('summary');
+
+    await expect(summary).toContainText('Show prompts');
+    await expect(presetGroup).not.toHaveAttribute('open', '');
+
+    await summary.click();
+    await expect(presetGroup).toHaveAttribute('open', '');
+    await expect(summary).toContainText('Hide prompts');
+
+    await summary.focus();
+    await page.keyboard.press('Enter');
+    await expect(presetGroup).not.toHaveAttribute('open', '');
+    await expect(summary).toContainText('Show prompts');
+});
+
 test('inherited preset rules are accurate, read-only, and have unique control IDs', async ({ page }) => {
     await openDrawer(page);
 
