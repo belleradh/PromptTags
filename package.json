@@ -1,0 +1,10 @@
+{
+    "name": "sillybunny-prompt-tags",
+    "version": "1.0.0",
+    "private": true,
+    "type": "module",
+    "description": "Wraps SillyBunny prompt sections in XML tags.",
+    "scripts": {
+        "test": "node --test test/*.test.js"
+    }
+}

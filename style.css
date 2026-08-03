@@ -1,0 +1,134 @@
+#promptTags-drawer .promptTags-heading {
+    display: block;
+    margin-top: 0.75em;
+    font-weight: 600;
+}
+
+#promptTags-drawer .promptTags-sublabel {
+    display: block;
+    font-size: 0.9em;
+    opacity: 0.8;
+}
+
+#promptTags-drawer .promptTags-note {
+    display: block;
+    margin: 0.35em 0;
+    opacity: 0.75;
+    line-height: 1.4;
+}
+
+#promptTags-drawer .promptTags-controls {
+    align-items: flex-end;
+    gap: 0.35em;
+    margin-bottom: 0.5em;
+    flex-wrap: wrap;
+}
+
+#promptTags-drawer .promptTags-group {
+    margin: 0.9em 0 0.35em;
+    padding-bottom: 0.2em;
+    border-bottom: 1px solid var(--SmartThemeBorderColor);
+    font-size: 0.95em;
+    font-weight: 600;
+    opacity: 0.85;
+}
+
+#promptTags-drawer .promptTags-section {
+    margin-bottom: 0.3em;
+}
+
+#promptTags-drawer .promptTags-section.promptTags-disabled .promptTags-tag {
+    opacity: 0.5;
+}
+
+#promptTags-drawer .promptTags-row {
+    display: flex;
+    align-items: center;
+    gap: 0.4em;
+}
+
+#promptTags-drawer .promptTags-label {
+    flex: 1 1 45%;
+    min-width: 0;
+    margin: 0;
+}
+
+#promptTags-drawer .promptTags-label span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#promptTags-drawer .promptTags-tag {
+    flex: 1 1 40%;
+    min-width: 0;
+    height: 1.9em;
+    padding: 0 0.4em;
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.9em;
+}
+
+#promptTags-drawer .promptTags-template {
+    width: 100%;
+    margin-top: 0.25em;
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.9em;
+}
+
+#promptTags-drawer .promptTags-row .menu_button {
+    flex: 0 0 auto;
+    margin: 0;
+}
+
+#promptTags-drawer .menu_button.promptTags-active {
+    color: var(--SmartThemeQuoteColor);
+}
+
+#promptTags-drawer .menu_button.disabled {
+    opacity: 0.4;
+    pointer-events: none;
+}
+
+#promptTags-drawer .promptTags-hint {
+    display: block;
+    margin: 0.15em 0 0.35em;
+    color: var(--warning, #d9822b);
+}
+
+#promptTags-drawer .promptTags-conflict {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+    margin: 0.35em 0;
+    padding: 0.45em 0.6em;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 6px;
+    background-color: rgba(217, 130, 43, 0.12);
+    font-size: 0.9em;
+    line-height: 1.35;
+}
+
+#promptTags-drawer .promptTags-conflict span {
+    flex: 1;
+}
+
+#promptTags-drawer .promptTags-fix {
+    flex: 0 0 auto;
+    margin: 0;
+    white-space: nowrap;
+}
+
+@media screen and (max-width: 620px) {
+    #promptTags-drawer .promptTags-row {
+        flex-wrap: wrap;
+    }
+
+    #promptTags-drawer .promptTags-label,
+    #promptTags-drawer .promptTags-tag {
+        flex-basis: 100%;
+    }
+
+    #promptTags-drawer .promptTags-conflict {
+        flex-wrap: wrap;
+    }
+}

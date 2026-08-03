@@ -1,0 +1,15 @@
+{
+    "display_name": "Prompt Tags",
+    "author": "platberlitz",
+    "version": "1.0.0",
+    "description": "Wraps World Info, Persona, Character Description and other prompt sections in XML tags.",
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "loading_order": 100,
+    "hooks": {
+        "activate": "init",
+        "disable": "deactivate"
+    }
+}
