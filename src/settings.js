@@ -302,6 +302,7 @@ function normalizeRecoveryRecords(settings) {
 
         const raw = rawRecords[key];
         if (!isPlainObject(raw)) {
+            delete records[key];
             changed = true;
             continue;
         }
@@ -499,15 +500,20 @@ export function getProfileName(id) {
  * overrides it, and an entry for a prompt that only exists in this preset is added.
  */
 export function getActiveRules() {
-    const settings = getSettings();
-    const { name } = resolveProfile();
-    const profileRules = normalizeRules(settings.profiles[name]?.rules);
+    const profileRules = getResolvedProfileRules();
 
     if (!isPresetScopeAvailable()) {
         return profileRules;
     }
 
     return { ...profileRules, ...getPresetRuleOverrides() };
+}
+
+/** The active profile rules before any explicit preset prompt overrides are layered on top. */
+export function getResolvedProfileRules() {
+    const settings = getSettings();
+    const { name } = resolveProfile();
+    return normalizeRules(settings.profiles[name]?.rules);
 }
 
 /**

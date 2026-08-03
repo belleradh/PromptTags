@@ -368,3 +368,17 @@ test('malformed stored profiles are healed without throwing', () => {
     assert.equal(settings.getEditableRules('EmptyRules').personaDescription.tag, 'persona');
     assert.ok(state.saves > 0);
 });
+
+test('invalid recovery records are removed once instead of triggering a save loop', () => {
+    const state = stubContext();
+    const stored = settings.getSettings();
+    stored.storyStringBackups.invalid = 'not a recovery record';
+    const savesBeforeHealing = state.saves;
+
+    settings.getSettings();
+    assert.equal(Object.hasOwn(stored.storyStringBackups, 'invalid'), false);
+    assert.equal(state.saves, savesBeforeHealing + 1);
+
+    settings.getSettings();
+    assert.equal(state.saves, savesBeforeHealing + 1);
+});

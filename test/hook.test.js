@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { installHook, uninstallHook } from '../src/hook.js';
+import { installHook, setHookActive, uninstallHook } from '../src/hook.js';
 import { invalidatePresetCache } from '../src/preset-store.js';
 
 function stubContext(promptManager, { preset = false, presetStored = null, prompts = [] } = {}) {
+    setHookActive(true);
     const state = { presetStored };
     const context = {
         promptManager,
@@ -101,4 +102,27 @@ test('hook cleanup leaves a later wrapper owned by another extension intact', ()
 
     uninstallHook();
     assert.equal(manager.preparePrompt, laterWrapper);
+});
+
+test('a captured Prompt Tags wrapper becomes inert after deactivation', () => {
+    const original = function preparePrompt() {
+        return { identifier: 'personaDescription', content: 'body' };
+    };
+    const manager = { preparePrompt: original };
+    stubContext(manager);
+
+    assert.equal(installHook(), true);
+    const promptTagsWrapper = manager.preparePrompt;
+    const laterWrapper = function laterWrapper(...args) {
+        return promptTagsWrapper(...args);
+    };
+    manager.preparePrompt = laterWrapper;
+
+    setHookActive(false);
+    uninstallHook();
+
+    assert.equal(manager.preparePrompt, laterWrapper);
+    assert.equal(manager.preparePrompt().content, 'body');
+    assert.equal(installHook(), false, 'an inactive lifecycle must not reinstall the hook');
+    setHookActive(true);
 });

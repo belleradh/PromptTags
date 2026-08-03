@@ -5,11 +5,14 @@ import {
     clearPresetRule,
     getCurrentPresetName,
     getPresetRuleOverrides,
+    getPresetWriteState,
     isPresetScopeAvailable,
     listPresetPrompts,
     setPresetRule,
+    setPresetRules,
+    subscribePresetWriteState,
 } from './preset-store.js';
-import { applyFix, detectLiveConflicts } from './conflicts.js';
+import { applyFix, captureFixTarget, detectLiveConflicts, undoFix } from './conflicts.js';
 import {
     applyTags,
     getRecoveryState,
@@ -31,6 +34,7 @@ import {
     getActiveRules,
     getAssignmentState,
     getEditableRules,
+    getResolvedProfileRules,
     getSettings,
     importProfiles,
     INHERIT,
@@ -51,6 +55,8 @@ const CONTENT_ID = `${MODULE_NAME}-content`;
 const INVALID_ASSIGNMENT = '__promptTags_invalid_assignment__';
 
 let existingRefresh = null;
+let existingCleanup = null;
+let rowIdSequence = 0;
 
 const el = (tag, className, text) => {
     const node = document.createElement(tag);
@@ -198,10 +204,29 @@ function buildStoryReport(result, operation) {
     return report;
 }
 
-/** Rows keep their refs while a profile is edited and are rebuilt only when the profile changes. */
-function buildSectionRow(section, rules, onEdit) {
+function syncControlValue(control, value) {
+    const nextValue = String(value ?? '');
+    if (control.value === nextValue) {
+        return;
+    }
+
+    const focused = document.activeElement === control;
+    const start = focused && typeof control.selectionStart === 'number' ? control.selectionStart : null;
+    const end = focused && typeof control.selectionEnd === 'number' ? control.selectionEnd : null;
+    const direction = focused ? control.selectionDirection : null;
+    control.value = nextValue;
+
+    if (start !== null && typeof control.setSelectionRange === 'function') {
+        const max = nextValue.length;
+        control.setSelectionRange(Math.min(start, max), Math.min(end, max), direction ?? 'none');
+    }
+}
+
+/** Rows keep their refs while a profile is edited and are rebuilt only when their source changes. */
+function buildSectionRow(section, rules, onEdit, { namespace = 'row', isReadOnly = () => false } = {}) {
     const wrapper = el('div', 'promptTags-section');
     const row = el('div', 'promptTags-row');
+    const idPrefix = `${MODULE_NAME}-${namespace.replace(/[^a-z0-9_-]/gi, '-')}-${++rowIdSequence}`;
 
     const checkboxLabel = el('label', 'checkbox_label promptTags-section-toggle');
     const checkbox = el('input');
@@ -209,7 +234,7 @@ function buildSectionRow(section, rules, onEdit) {
     checkboxLabel.append(checkbox, el('span', undefined, section.label));
 
     const tagField = el('div', 'promptTags-field promptTags-tag-field');
-    const tagInputId = `${MODULE_NAME}-${section.id}-tag`;
+    const tagInputId = `${idPrefix}-tag`;
     const tagLabel = el('label', 'promptTags-field-label', 'Tag name');
     tagLabel.htmlFor = tagInputId;
     const tagInput = el('input', 'text_pole promptTags-tag');
@@ -225,7 +250,7 @@ function buildSectionRow(section, rules, onEdit) {
     row.append(checkboxLabel, tagField, advancedToggle);
 
     const templateField = el('div', 'promptTags-field promptTags-template-field');
-    const templateId = `${MODULE_NAME}-${section.id}-template`;
+    const templateId = `${idPrefix}-template`;
     const templateLabel = el('label', 'promptTags-field-label', 'Wrapper template');
     templateLabel.htmlFor = templateId;
     const template = el('textarea', 'text_pole textarea_compact promptTags-template');
@@ -236,23 +261,37 @@ function buildSectionRow(section, rules, onEdit) {
     templateField.append(templateLabel, template);
 
     const hint = el('small', 'promptTags-hint');
-    hint.id = `${MODULE_NAME}-${section.id}-hint`;
+    hint.id = `${idPrefix}-hint`;
     hint.setAttribute('aria-live', 'polite');
     const preview = el('small', 'promptTags-wrapper-preview');
     preview.setAttribute('aria-live', 'off');
     tagInput.setAttribute('aria-describedby', hint.id);
     template.setAttribute('aria-describedby', hint.id);
+    advancedToggle.setAttribute('aria-controls', templateId);
 
     wrapper.append(row, templateField, hint, preview);
 
-    const sync = () => {
+    const syncValues = () => {
+        const rule = rules[section.id];
+        const readOnly = !!isReadOnly();
+
+        checkbox.checked = !!rule.enabled;
+        syncControlValue(tagInput, rule.tag);
+        syncControlValue(template, rule.template);
+        checkbox.disabled = readOnly;
+        tagInput.readOnly = readOnly;
+        template.readOnly = readOnly;
+        advancedToggle.disabled = readOnly;
+        tagInput.setAttribute('aria-readonly', String(readOnly));
+        template.setAttribute('aria-readonly', String(readOnly));
+        wrapper.classList.toggle('promptTags-inherited', readOnly);
+    };
+
+    const syncDerived = () => {
         const rule = rules[section.id];
         const hasTemplateError = !!rule.enabled && rule.advanced && !template.value.includes('{{content}}');
         const hasTagError = !!rule.enabled && !rule.advanced && !isValidTagName(rule.tag);
 
-        checkbox.checked = !!rule.enabled;
-        tagInput.value = rule.tag ?? '';
-        template.value = rule.template ?? '';
         templateField.hidden = !rule.advanced;
         tagField.hidden = !!rule.advanced;
         advancedToggle.classList.toggle('promptTags-active', !!rule.advanced);
@@ -283,37 +322,64 @@ function buildSectionRow(section, rules, onEdit) {
         preview.hidden = !rule.enabled || (rule.advanced && hasTemplateError) || (!rule.advanced && hasTagError);
     };
 
+    const sync = () => {
+        syncValues();
+        syncDerived();
+    };
+
+    const editRule = (kind, mutate, localControl = false) => {
+        if (isReadOnly()) {
+            sync();
+            return;
+        }
+        const before = { ...rules[section.id] };
+        mutate(rules[section.id]);
+        if (onEdit(kind, before) === false) {
+            rules[section.id] = before;
+            sync();
+            return;
+        }
+        if (localControl) {
+            syncDerived();
+        } else {
+            sync();
+        }
+    };
+
     checkbox.addEventListener('change', () => {
-        rules[section.id].enabled = checkbox.checked;
-        onEdit('enabled');
-        sync();
+        editRule('enabled', rule => { rule.enabled = checkbox.checked; }, true);
     });
 
     tagInput.addEventListener('input', () => {
-        rules[section.id].tag = tagInput.value.trim();
-        onEdit('tag');
-        sync();
+        editRule('tag', rule => { rule.tag = tagInput.value; }, true);
+    });
+
+    tagInput.addEventListener('blur', () => {
+        const trimmed = tagInput.value.trim();
+        if (trimmed !== tagInput.value) {
+            editRule('tag', rule => { rule.tag = trimmed; });
+        }
     });
 
     template.addEventListener('input', () => {
-        rules[section.id].template = template.value;
-        onEdit('template');
-        sync();
+        editRule('template', rule => { rule.template = template.value; }, true);
     });
 
     advancedToggle.addEventListener('click', () => {
+        editRule('template', rule => {
+            rule.advanced = !rule.advanced;
+            if (rule.advanced && !rule.template) {
+                rule.template = `<${rule.tag || section.tag}>\n{{content}}\n</${rule.tag || section.tag}>`;
+            }
+        });
         const rule = rules[section.id];
-        rule.advanced = !rule.advanced;
-        if (rule.advanced && !rule.template) {
-            rule.template = `<${rule.tag || section.tag}>\n{{content}}\n</${rule.tag || section.tag}>`;
+        if (!isReadOnly()) {
+            (rule.advanced ? template : tagInput).focus();
         }
-        onEdit('template');
-        sync();
-        (rule.advanced ? template : tagInput).focus();
     });
 
     sync();
-    return { wrapper, sync };
+    return { wrapper, sync, syncValues, syncDerived };
 }
 
 export function renderSettings() {
@@ -321,6 +387,9 @@ export function renderSettings() {
     if (!host || document.getElementById(DRAWER_ID)) {
         return existingRefresh;
     }
+
+    existingCleanup?.();
+    existingCleanup = null;
 
     const drawer = el('div', 'inline-drawer');
     drawer.id = DRAWER_ID;
@@ -349,7 +418,7 @@ export function renderSettings() {
         content.hidden = !open;
     });
 
-    content.append(el('p', 'promptTags-intro', 'Add clear boundaries around the parts of your prompt. Changes to profiles save automatically.'));
+    content.append(el('p', 'promptTags-intro', 'Add clear boundaries around prompt sections while keeping profile, preset, and Text Completion behavior explicit.'));
 
     // Master switch
     const enabledLabel = el('label', 'checkbox_label promptTags-master');
@@ -360,6 +429,22 @@ export function renderSettings() {
     enabledText.append(el('small', 'promptTags-note', 'Turn all wrapping on or off without changing your profiles.'));
     enabledLabel.append(enabledBox, enabledText);
     content.append(enabledLabel);
+
+    const overview = el('dl', 'promptTags-overview');
+    const overviewItem = (label) => {
+        const item = el('div', 'promptTags-overview-item');
+        item.append(el('dt', undefined, label));
+        const value = el('dd');
+        item.append(value);
+        overview.append(item);
+        return value;
+    };
+    const effectiveProfileValue = overviewItem('Effective profile');
+    const profileSourceValue = overviewItem('Source');
+    const currentPresetValue = overviewItem('Current preset');
+    const autosaveValue = overviewItem('Autosave');
+    autosaveValue.setAttribute('aria-live', 'polite');
+    content.append(overview);
 
     // Profile editor
     const profileSection = el('section', 'promptTags-panel-section');
@@ -381,25 +466,39 @@ export function renderSettings() {
     const deleteButton = actionButton('Delete', 'fa-trash');
     const exportButton = actionButton('Export', 'fa-file-export');
     const importButton = actionButton('Import', 'fa-file-import');
-    profileActions.append(addButton, renameButton, resetButton, deleteButton, exportButton, importButton);
+    const moreProfileActions = el('details', 'promptTags-action-menu');
+    const moreProfileSummary = el('summary', 'menu_button interactable promptTags-button', 'More profile actions');
+    const secondaryActions = el('div', 'promptTags-action-menu-body');
+    secondaryActions.append(renameButton, resetButton, exportButton, importButton, deleteButton);
+    moreProfileActions.append(moreProfileSummary, secondaryActions);
+    profileActions.append(addButton, moreProfileActions);
     editorRow.append(editorField, profileActions);
     profileSection.append(editorRow);
 
+    const importReport = el('div', 'promptTags-status promptTags-import-report');
+    importReport.setAttribute('role', 'status');
+    importReport.setAttribute('aria-live', 'polite');
+    importReport.hidden = true;
+    profileSection.append(importReport);
+
     const assignmentGrid = el('div', 'promptTags-assignment-grid');
     const createAssignment = (labelText, id) => {
-        const field = el('div', 'promptTags-field');
+        const field = el('div', 'promptTags-field promptTags-scope-field');
         const label = el('label', 'promptTags-field-label', labelText);
         label.htmlFor = id;
         const select = el('select', 'text_pole');
         select.id = id;
-        field.append(label, select);
+        const note = el('small', 'promptTags-note promptTags-scope-note');
+        field.append(label, select, note);
         assignmentGrid.append(field);
-        return select;
+        return { select, note };
     };
-    const defaultSelect = createAssignment('Default profile', `${MODULE_NAME}-default-profile`);
-    const presetSelect = createAssignment('This preset', `${MODULE_NAME}-preset-profile`);
-    const characterSelect = createAssignment('This character', `${MODULE_NAME}-character-profile`);
-    const chatSelect = createAssignment('This chat', `${MODULE_NAME}-chat-profile`);
+    profileSection.append(el('h4', 'promptTags-subheading', 'Profile scope precedence'));
+    profileSection.append(el('p', 'promptTags-note', 'The first available assignment wins. Clearing a scope falls through to the next one.'));
+    const { select: chatSelect, note: chatScopeNote } = createAssignment('1. This chat', `${MODULE_NAME}-chat-profile`);
+    const { select: characterSelect, note: characterScopeNote } = createAssignment('2. This character', `${MODULE_NAME}-character-profile`);
+    const { select: presetSelect, note: presetScopeNote } = createAssignment('3. This preset', `${MODULE_NAME}-preset-profile`);
+    const { select: defaultSelect, note: defaultScopeNote } = createAssignment('4. Default', `${MODULE_NAME}-default-profile`);
     profileSection.append(assignmentGrid);
 
     const activeNote = el('p', 'promptTags-status');
@@ -411,25 +510,37 @@ export function renderSettings() {
     // Conflicts
     const conflictBox = el('div', 'promptTags-conflicts');
     conflictBox.setAttribute('aria-live', 'polite');
-    content.append(conflictBox);
+    const conflictUndoBox = el('div', 'promptTags-status promptTags-conflict-undo');
+    conflictUndoBox.setAttribute('role', 'status');
+    conflictUndoBox.setAttribute('aria-live', 'polite');
+    conflictUndoBox.tabIndex = -1;
+    conflictUndoBox.hidden = true;
+    content.append(conflictBox, conflictUndoBox);
 
     // Sections
     const rulesSection = el('section', 'promptTags-panel-section');
     const sectionHeading = el('div', 'promptTags-section-heading');
     const sectionTitle = el('h3', 'promptTags-heading');
-    const sectionSaveNote = el('small', 'promptTags-note', 'Changes save automatically.');
+    const sectionSaveNote = el('small', 'promptTags-note', 'Profile changes queue automatically.');
     sectionHeading.append(sectionTitle, sectionSaveNote);
     rulesSection.append(sectionHeading);
     const sectionHost = el('div', 'promptTags-sections');
     rulesSection.append(sectionHost);
-    const presetHost = el('div', 'promptTags-sections promptTags-preset-sections');
-    rulesSection.append(presetHost);
     content.append(rulesSection);
+
+    const presetSection = el('section', 'promptTags-panel-section promptTags-preset-overrides');
+    presetSection.append(el('h3', 'promptTags-heading', 'Preset overrides'));
+    presetSection.append(el('p', 'promptTags-note', 'Known prompts inherit the effective profile until you enable an override. Preset-only prompts are configured here directly.'));
+    const presetHost = el('div', 'promptTags-sections promptTags-preset-sections');
+    presetSection.append(presetHost);
+    content.append(presetSection);
 
     // Text Completion
     const textSection = el('section', 'promptTags-panel-section promptTags-text-completion');
     textSection.append(el('h3', 'promptTags-heading', 'Text Completion'));
     textSection.append(el('p', 'promptTags-note', 'Chat Completion applies tags automatically. For Text Completion, save a tagged copy or update the active context template.'));
+    const storyPresetNote = el('p', 'promptTags-context-preset');
+    textSection.append(storyPresetNote);
 
     const storyRow = el('div', 'promptTags-actions promptTags-story-actions');
     const presetButton = actionButton('Save tagged copy', 'fa-copy');
@@ -457,11 +568,37 @@ export function renderSettings() {
     let presetPrompts = [];
     let presetWorkingRules = {};
     let presetCountRef = null;
-    let presetNoteUpdaters = [];
+    let presetFilterCount = null;
+    let presetFilterEmpty = null;
     let builtForPreset = null;
+    let presetSearchValue = '';
+    let showPresetOverridesOnly = false;
     const groupOpenState = new Map();
     let storyOperation = null;
     let conflictSignature = '';
+    let conflictUndoToken = null;
+    let settingsChangeQueued = false;
+
+    const updateAutosaveStatus = () => {
+        const presetName = isPresetScopeAvailable() ? getCurrentPresetName() : '';
+        const writeState = presetName ? getPresetWriteState(presetName) : { status: 'saved', error: '' };
+        const labels = {
+            pending: 'Preset change pending',
+            saving: 'Saving preset',
+            error: 'Preset save failed',
+        };
+        autosaveValue.textContent = labels[writeState.status]
+            ?? (settingsChangeQueued
+                ? `${presetName ? 'Preset saved; ' : ''}settings change queued`
+                : (presetName ? 'Preset saved' : 'On'));
+        autosaveValue.classList.toggle('promptTags-save-error', writeState.status === 'error');
+        autosaveValue.title = writeState.error || '';
+    };
+
+    const markSettingsQueued = () => {
+        settingsChangeQueued = true;
+        updateAutosaveStatus();
+    };
 
     const ensureEditingProfile = () => {
         if (!listProfiles().includes(editingProfile)) {
@@ -530,10 +667,12 @@ export function renderSettings() {
                     }
                 }
                 save();
+                markSettingsQueued();
                 for (const row of sectionRefs) {
                     row.sync();
                 }
                 updateGroupCounts();
+                rebuildPresetPrompts();
                 storyOperation = null;
                 renderRecoveryControls();
                 conflictSignature = '';
@@ -552,14 +691,16 @@ export function renderSettings() {
             for (const section of members) {
                 const row = buildSectionRow(section, rules, (kind) => {
                     save();
+                    markSettingsQueued();
                     updateGroupCounts();
+                    rebuildPresetPrompts();
                     storyOperation = null;
                     renderRecoveryControls();
                     if (kind === 'enabled') {
                         conflictSignature = '';
                         renderConflicts();
                     }
-                });
+                }, { namespace: 'profile' });
                 groupBody.append(row.wrapper);
                 sectionRefs.push(row);
             }
@@ -576,8 +717,52 @@ export function renderSettings() {
         if (!presetCountRef) {
             return;
         }
-        const tagged = presetPrompts.filter(prompt => presetWorkingRules[prompt.identifier]?.enabled).length;
-        presetCountRef.textContent = `${tagged} of ${presetPrompts.length} tagged`;
+        const overrides = getPresetRuleOverrides();
+        const enabled = presetPrompts.filter(prompt => presetWorkingRules[prompt.identifier]?.enabled).length;
+        const inherited = presetPrompts.filter(prompt => prompt.isKnownSection && !Object.hasOwn(overrides, prompt.identifier)).length;
+        const custom = presetPrompts.filter(prompt => !prompt.isKnownSection).length;
+        presetCountRef.textContent = `${enabled} of ${presetPrompts.length} on · ${inherited} inherited · ${Object.keys(overrides).length} overridden · ${custom} custom`;
+    };
+
+    const applyPresetFilters = () => {
+        if (!presetRows.length) {
+            return;
+        }
+        const overrides = getPresetRuleOverrides();
+        const query = presetSearchValue.trim().toLowerCase();
+        let visible = 0;
+        for (const record of presetRows) {
+            const rule = presetWorkingRules[record.prompt.identifier] ?? {};
+            const searchText = `${record.prompt.label} ${record.prompt.identifier} ${rule.tag ?? ''}`.toLowerCase();
+            const matchesSearch = !query || searchText.includes(query);
+            const matchesOverride = !showPresetOverridesOnly || Object.hasOwn(overrides, record.prompt.identifier);
+            const containsFocus = record.row.wrapper.contains(document.activeElement);
+            record.row.wrapper.hidden = !(matchesSearch && matchesOverride) && !containsFocus;
+            if (!record.row.wrapper.hidden) {
+                visible++;
+            }
+        }
+        if (presetFilterCount) {
+            presetFilterCount.textContent = `${visible} of ${presetRows.length} shown`;
+        }
+        if (presetFilterEmpty) {
+            presetFilterEmpty.hidden = visible !== 0;
+        }
+    };
+
+    const syncPresetWorkingRules = (overrides = getPresetRuleOverrides()) => {
+        const resolvedRules = getResolvedProfileRules();
+        for (const prompt of presetPrompts) {
+            if (Object.hasOwn(overrides, prompt.identifier)) {
+                presetWorkingRules[prompt.identifier] = { ...overrides[prompt.identifier] };
+            } else if (prompt.isKnownSection) {
+                presetWorkingRules[prompt.identifier] = {
+                    ...(resolvedRules[prompt.identifier] ?? createBlankRule(prompt.suggestedTag)),
+                };
+            } else if (!presetWorkingRules[prompt.identifier]) {
+                presetWorkingRules[prompt.identifier] = createBlankRule(prompt.suggestedTag);
+            }
+        }
     };
 
     /**
@@ -595,8 +780,9 @@ export function renderSettings() {
             const note = el('p', 'promptTags-note', 'Preset prompts apply to Chat Completion. Switch to a Chat Completion API to tag them.');
             presetHost.append(note);
             presetRows = [];
-            presetNoteUpdaters = [];
             presetCountRef = null;
+            presetFilterCount = null;
+            presetFilterEmpty = null;
             builtForPreset = null;
             return;
         }
@@ -611,26 +797,21 @@ export function renderSettings() {
         // really do replace the rules (clear, revert) set builtForPreset to null instead.
         const signature = JSON.stringify([presetName, presetPrompts.map(p => p.identifier)]);
         if (builtForPreset === signature && presetRows.length) {
-            for (const row of presetRows) {
-                row.sync();
-            }
-            for (const updateNote of presetNoteUpdaters) {
-                updateNote();
+            syncPresetWorkingRules(overrides);
+            for (const record of presetRows) {
+                record.row.sync();
+                record.updateMeta();
             }
             updatePresetCount();
+            applyPresetFilters();
             return;
         }
 
         presetWorkingRules = {};
-        for (const prompt of presetPrompts) {
-            presetWorkingRules[prompt.identifier] = overrides[prompt.identifier]
-                ? { ...overrides[prompt.identifier] }
-                : createBlankRule(prompt.suggestedTag);
-        }
+        syncPresetWorkingRules(overrides);
 
         presetHost.replaceChildren();
         presetRows = [];
-        presetNoteUpdaters = [];
 
         const details = el('details', 'promptTags-group');
         const openKey = '__preset__';
@@ -644,7 +825,7 @@ export function renderSettings() {
         details.append(summary);
 
         const groupBody = el('div', 'promptTags-group-body');
-        groupBody.append(el('small', 'promptTags-note', 'These tags are saved inside this preset and travel with it when the preset is exported. They override the profile for the same prompt.'));
+        groupBody.append(el('small', 'promptTags-note', 'Overrides are saved inside this preset and travel with it. Search and filters change only what is shown, not what bulk actions affect.'));
 
         if (!presetPrompts.length) {
             presetCountRef.remove();
@@ -657,27 +838,42 @@ export function renderSettings() {
         }
 
         const groupActions = el('div', 'promptTags-actions promptTags-group-actions');
-        const disableAllButton = actionButton('Disable all', 'fa-xmark');
-        const clearAllButton = actionButton('Clear preset tags', 'fa-eraser');
+        const disableAllButton = actionButton('Disable all effective tags', 'fa-xmark');
+        const clearAllButton = actionButton('Remove all overrides', 'fa-eraser');
         groupActions.append(disableAllButton, clearAllButton);
         groupBody.append(groupActions);
 
         disableAllButton.addEventListener('click', () => {
-            for (const identifier of Object.keys(presetWorkingRules)) {
-                if (presetWorkingRules[identifier].enabled) {
-                    presetWorkingRules[identifier].enabled = false;
-                    setPresetRule(identifier, presetWorkingRules[identifier]);
+            const updates = {};
+            for (const prompt of presetPrompts) {
+                const rule = presetWorkingRules[prompt.identifier];
+                if (rule?.enabled) {
+                    updates[prompt.identifier] = { ...rule, enabled: false };
                 }
             }
-            for (const row of presetRows) {
-                row.sync();
+            if (!Object.keys(updates).length) {
+                toast('All effective preset tags are already off.', 'info');
+                return;
+            }
+            if (!setPresetRules(updates)) {
+                toast('Could not disable every prompt atomically. The preset may have reached its override limit.', 'error');
+                return;
+            }
+            syncPresetWorkingRules();
+            for (const record of presetRows) {
+                record.row.sync();
+                record.updateMeta();
             }
             updatePresetCount();
+            applyPresetFilters();
         });
 
         clearAllButton.addEventListener('click', () => {
             runAsyncAction(clearAllButton, async () => {
-                if (!await confirmAction('Clear preset tags', `Remove every prompt tag stored in “${presetName}”?`)) {
+                if (!await confirmAction(
+                    'Remove all preset overrides',
+                    `Remove every Prompt Tags override from “${presetName}”? Known prompts will return to their profile settings, and preset-only prompts will become unconfigured.`,
+                )) {
                     return;
                 }
                 clearAllPresetRules();
@@ -686,52 +882,149 @@ export function renderSettings() {
             });
         });
 
+        const filterBar = el('div', 'promptTags-filter-bar');
+        const searchField = el('div', 'promptTags-field promptTags-search-field');
+        const searchId = `${MODULE_NAME}-preset-search`;
+        const searchLabel = el('label', 'promptTags-field-label', 'Search preset prompts');
+        searchLabel.htmlFor = searchId;
+        const searchInput = el('input', 'text_pole');
+        searchInput.id = searchId;
+        searchInput.type = 'search';
+        searchInput.value = presetSearchValue;
+        searchInput.placeholder = 'Label, identifier, or tag';
+        searchField.append(searchLabel, searchInput);
+        const overrideFilterLabel = el('label', 'checkbox_label promptTags-filter-toggle');
+        const overrideFilter = el('input');
+        overrideFilter.type = 'checkbox';
+        overrideFilter.checked = showPresetOverridesOnly;
+        overrideFilterLabel.append(overrideFilter, el('span', undefined, 'Show overridden only'));
+        presetFilterCount = el('small', 'promptTags-note promptTags-filter-count');
+        filterBar.append(searchField, overrideFilterLabel, presetFilterCount);
+        groupBody.append(filterBar);
+
+        searchInput.addEventListener('input', () => {
+            presetSearchValue = searchInput.value;
+            applyPresetFilters();
+        });
+        overrideFilter.addEventListener('change', () => {
+            showPresetOverridesOnly = overrideFilter.checked;
+            applyPresetFilters();
+        });
+
         for (const prompt of presetPrompts) {
             const meta = el('div', 'promptTags-preset-meta');
             const overrideNote = el('small', 'promptTags-note');
-            const revertButton = actionButton('Use profile setting', 'fa-rotate-left');
-            meta.append(overrideNote, revertButton);
+            let overrideToggle = null;
+            if (prompt.isKnownSection) {
+                const toggleLabel = el('label', 'checkbox_label promptTags-override-toggle');
+                overrideToggle = el('input');
+                overrideToggle.type = 'checkbox';
+                toggleLabel.append(overrideToggle, el('span', undefined, 'Override for this preset'));
+                meta.append(overrideNote, toggleLabel);
+            } else {
+                meta.append(overrideNote);
+            }
 
             const updateOverrideNote = () => {
                 const stored = Object.hasOwn(getPresetRuleOverrides(), prompt.identifier);
-                revertButton.hidden = !stored;
+                if (overrideToggle) {
+                    overrideToggle.checked = stored;
+                }
+                overrideNote.className = 'promptTags-note promptTags-rule-state';
                 if (stored && prompt.isKnownSection) {
-                    overrideNote.textContent = 'Overrides the profile setting for this section.';
+                    overrideNote.textContent = 'Overridden: this preset replaces the effective profile rule.';
                 } else if (prompt.isKnownSection) {
-                    overrideNote.textContent = 'Currently follows the profile.';
+                    overrideNote.textContent = `Inherited from “${resolveProfile().name}”. Enable Override to edit.`;
                 } else if (stored) {
-                    overrideNote.textContent = 'Saved in this preset.';
+                    overrideNote.textContent = 'Custom prompt: saved in this preset.';
                 } else {
-                    overrideNote.textContent = 'Not tagged in this preset yet.';
+                    overrideNote.textContent = 'Custom prompt: edit normally to save it in this preset.';
                 }
             };
 
-            revertButton.addEventListener('click', () => {
-                clearPresetRule(prompt.identifier);
-                builtForPreset = null;
-                rebuildPresetPrompts();
+            overrideToggle?.addEventListener('change', () => {
+                if (overrideToggle.checked) {
+                    if (!setPresetRule(prompt.identifier, presetWorkingRules[prompt.identifier])) {
+                        overrideToggle.checked = false;
+                        toast('Could not add this override. The preset may have reached its override limit.', 'error');
+                    }
+                } else {
+                    clearPresetRule(prompt.identifier);
+                    const inherited = getResolvedProfileRules()[prompt.identifier]
+                        ?? createBlankRule(prompt.suggestedTag);
+                    presetWorkingRules[prompt.identifier] = { ...inherited };
+                }
+                const record = presetRows.find(entry => entry.prompt.identifier === prompt.identifier);
+                record?.row.sync();
+                updateOverrideNote();
+                updatePresetCount();
+                applyPresetFilters();
             });
 
             const descriptor = { id: prompt.identifier, label: prompt.label, tag: prompt.suggestedTag };
             const row = buildSectionRow(descriptor, presetWorkingRules, () => {
-                setPresetRule(prompt.identifier, presetWorkingRules[prompt.identifier]);
+                const accepted = setPresetRule(prompt.identifier, presetWorkingRules[prompt.identifier]);
+                if (!accepted) {
+                    toast('Could not save this prompt rule. The preset may have reached its override limit.', 'error');
+                    return false;
+                }
                 updatePresetCount();
                 updateOverrideNote();
+                applyPresetFilters();
+                return true;
+            }, {
+                namespace: 'preset',
+                isReadOnly: () => prompt.isKnownSection
+                    && !Object.hasOwn(getPresetRuleOverrides(), prompt.identifier),
+            });
+            row.wrapper.addEventListener('focusout', () => {
+                queueMicrotask(applyPresetFilters);
             });
 
             row.wrapper.append(meta);
             updateOverrideNote();
 
             groupBody.append(row.wrapper);
-            presetRows.push(row);
-            presetNoteUpdaters.push(updateOverrideNote);
+            presetRows.push({ row, prompt, updateMeta: updateOverrideNote });
         }
+
+        presetFilterEmpty = el('p', 'promptTags-empty-filter', 'No preset prompts match these filters.');
+        presetFilterEmpty.hidden = true;
+        groupBody.append(presetFilterEmpty);
 
         details.append(groupBody);
         presetHost.append(details);
         updatePresetCount();
+        applyPresetFilters();
         builtForPreset = signature;
     };
+
+    function renderConflictUndo() {
+        conflictUndoBox.replaceChildren();
+        if (!conflictUndoToken) {
+            conflictUndoBox.hidden = true;
+            return;
+        }
+
+        const message = el('span', undefined, `Replaced ${conflictUndoToken.label} with its shipped default.`);
+        const undoButton = actionButton('Undo', 'fa-rotate-left', 'promptTags-fix');
+        undoButton.addEventListener('click', () => {
+            const result = undoFix(conflictUndoToken);
+            if (!result.ok) {
+                message.textContent = result.error;
+                undoButton.disabled = true;
+                toast(result.error, 'warning');
+                return;
+            }
+            conflictUndoToken = null;
+            conflictSignature = '';
+            toast('Restored the previous formatting value.', 'success');
+            renderConflictUndo();
+            renderConflicts();
+        });
+        conflictUndoBox.append(message, undoButton);
+        conflictUndoBox.hidden = false;
+    }
 
     function renderConflicts() {
         const settings = getSettings();
@@ -761,36 +1054,64 @@ export function renderSettings() {
             const item = el('div', 'promptTags-conflict');
             const icon = el('i', 'fa-solid fa-triangle-exclamation');
             icon.setAttribute('aria-hidden', 'true');
-            item.append(icon, el('span', undefined, `${inactivePrefix}${profilePrefix}${conflict.message}`));
+            const body = el('div', 'promptTags-conflict-body');
+            body.append(el('span', undefined, `${inactivePrefix}${profilePrefix}${conflict.message}`));
+
+            if (conflict.currentValue !== undefined) {
+                const currentDetails = el('details', 'promptTags-conflict-current');
+                currentDetails.append(el('summary', undefined, 'Show current value'));
+                currentDetails.append(el('pre', undefined, conflict.currentValue || '(empty)'));
+                body.append(currentDetails);
+            }
+            item.append(icon, body);
 
             if (conflict.fix) {
+                const fixTarget = captureFixTarget(conflict.fix);
                 const resetLabels = {
                     wi_format: 'World Info Format',
                     personality_format: 'Personality Format',
                     scenario_format: 'Scenario Format',
                 };
-                const label = `Reset ${resetLabels[conflict.fix] ?? 'format'}`;
+                const formatLabel = resetLabels[conflict.fix] ?? 'format';
+                const label = `Replace ${formatLabel}`;
                 const fixButton = actionButton(label, undefined, 'promptTags-fix');
                 fixButton.setAttribute('aria-label', label);
                 fixButton.addEventListener('click', () => {
-                    if (applyFix(conflict.fix)) {
-                        toast('Reset the overlapping format.', 'success');
+                    runAsyncAction(fixButton, async () => {
+                        const confirmed = await confirmAction(
+                            `Replace ${formatLabel}`,
+                            `Replace the current ${formatLabel} with SillyBunny's shipped default? Prompt Tags will retain the current value for one Undo action.`,
+                        );
+                        if (!confirmed) {
+                            return;
+                        }
+                        const token = applyFix(conflict.fix, fixTarget);
+                        if (!token) {
+                            conflictSignature = '';
+                            renderConflicts();
+                            toast(`${formatLabel} or its active preset changed. Review it and try again.`, 'warning');
+                            return;
+                        }
+                        conflictUndoToken = token;
+                        toast(`Replaced ${formatLabel}.`, 'success');
                         conflictSignature = '';
+                        renderConflictUndo();
                         renderConflicts();
-                        activeNote.focus();
-                    }
+                        conflictUndoBox.focus?.();
+                    });
                 });
                 item.append(fixButton);
             }
 
             conflictBox.append(item);
         }
+        renderConflictUndo();
     }
 
-    function fillProfileSelect(select, { includeInherit = false } = {}) {
+    function fillProfileSelect(select, { includeInherit = false, inheritLabel = 'Use inherited profile' } = {}) {
         select.replaceChildren();
         if (includeInherit) {
-            const option = el('option', undefined, 'Use inherited profile');
+            const option = el('option', undefined, inheritLabel);
             option.value = INHERIT;
             select.append(option);
         }
@@ -801,17 +1122,49 @@ export function renderSettings() {
         }
     }
 
-    function setAssignmentSelect(select, state) {
-        fillProfileSelect(select, { includeInherit: true });
+    function setAssignmentSelect(select, state, inheritLabel) {
+        fillProfileSelect(select, { includeInherit: true, inheritLabel });
         if (state.assigned && !state.valid) {
             const option = el('option', undefined, `Unavailable profile: ${state.reference}`);
             option.value = INVALID_ASSIGNMENT;
-            option.title = 'Choose Use inherited profile to clear this assignment.';
+            option.title = 'Choose the inherited option to clear this assignment.';
             select.append(option);
             select.value = INVALID_ASSIGNMENT;
             return;
         }
         select.value = state.profileName || INHERIT;
+    }
+
+    const scopeLabels = {
+        chat: 'This chat',
+        character: 'This character',
+        preset: 'This preset',
+        global: 'Default',
+    };
+
+    function setScopeNote(note, scope, state, resolved, available = true) {
+        if (!available) {
+            note.textContent = scope === 'preset'
+                ? 'Available for Chat Completion presets.'
+                : `No current ${scope}.`;
+            return;
+        }
+        if (state.assigned && !state.valid) {
+            note.textContent = `Unavailable assignment “${state.reference}”; resolution falls through.`;
+            return;
+        }
+        if (resolved.scope === scope) {
+            note.textContent = `Active source: “${resolved.name}”.`;
+            return;
+        }
+        const ranks = { chat: 0, character: 1, preset: 2, global: 3 };
+        if (state.assigned && state.valid) {
+            note.textContent = `Assigned “${state.profileName}”, shadowed by ${scopeLabels[resolved.scope]}.`;
+        } else if (ranks[resolved.scope] < ranks[scope]) {
+            note.textContent = `No assignment; ${scopeLabels[resolved.scope]} currently takes precedence.`;
+        } else {
+            note.textContent = `Inherits “${resolved.name}” from ${scopeLabels[resolved.scope]}.`;
+        }
     }
 
     function renderStoryOperation() {
@@ -824,9 +1177,44 @@ export function renderSettings() {
         storyStatus.hidden = false;
     }
 
+    function renderImportReport(result) {
+        importReport.replaceChildren();
+        if (!result) {
+            importReport.hidden = true;
+            return;
+        }
+
+        if (result.error) {
+            importReport.append(el('strong', undefined, 'Import failed'));
+            importReport.append(el('span', undefined, result.error));
+        } else {
+            const imported = result.imported ?? [];
+            importReport.append(el('strong', undefined, `Imported ${imported.length} profile${imported.length === 1 ? '' : 's'}.`));
+            if (imported.length) {
+                importReport.append(el('span', undefined, imported.map(name => `“${name}”`).join(', ')));
+            }
+        }
+
+        if (result.rejected?.length) {
+            const details = el('details', 'promptTags-operation-details');
+            details.open = true;
+            details.append(el('summary', undefined, `${result.rejected.length} rejected profile${result.rejected.length === 1 ? '' : 's'}`));
+            const list = el('ul');
+            for (const rejection of result.rejected) {
+                list.append(el('li', undefined, `${rejection.name || 'Unnamed profile'}: ${rejection.reason}`));
+            }
+            details.append(list);
+            importReport.append(details);
+        }
+        importReport.hidden = false;
+    }
+
     function renderRecoveryControls() {
         const rules = getEditableRules(editingProfile) ?? {};
         const recovery = getRecoveryState(rules);
+        storyPresetNote.textContent = recovery.presetName
+            ? `Active context preset: “${recovery.presetName}”`
+            : 'Active context preset: unavailable';
         restoreButton.disabled = !recovery.hasBackup;
         restoreButton.dataset.promptTagsDisabled = String(restoreButton.disabled);
         removeButton.disabled = !recovery.canRemove;
@@ -852,8 +1240,28 @@ export function renderSettings() {
         const chatState = getAssignmentState('chat');
         const presetState = getAssignmentState('preset');
         const presetAvailable = isPresetScopeAvailable();
+        const character = ctx.characters?.[ctx.characterId];
+        const presetFallback = settings.activeProfile;
+        const characterFallback = presetAvailable && presetState.assigned && presetState.valid
+            ? presetState.profileName
+            : presetFallback;
+        const chatFallback = character && characterState.assigned && characterState.valid
+            ? characterState.profileName
+            : characterFallback;
+        const defaultState = {
+            assigned: true,
+            valid: true,
+            profileName: settings.activeProfile,
+            reference: settings.activeProfile,
+        };
 
         enabledBox.checked = !!settings.enabled;
+        effectiveProfileValue.textContent = resolved.name;
+        profileSourceValue.textContent = scopeLabels[resolved.scope];
+        currentPresetValue.textContent = presetAvailable && getCurrentPresetName()
+            ? getCurrentPresetName()
+            : 'Not available';
+        updateAutosaveStatus();
 
         fillProfileSelect(editorSelect);
         editorSelect.value = editingProfile;
@@ -861,20 +1269,25 @@ export function renderSettings() {
         fillProfileSelect(defaultSelect);
         defaultSelect.value = settings.activeProfile;
 
-        setAssignmentSelect(presetSelect, presetAvailable ? presetState : { assigned: false, valid: true, profileName: '' });
+        setAssignmentSelect(chatSelect, chatState, `Inherit: “${chatFallback}”`);
+        chatSelect.disabled = !ctx.chatMetadata;
+        chatSelect.dataset.promptTagsDisabled = String(!ctx.chatMetadata);
+
+        setAssignmentSelect(characterSelect, character ? characterState : { assigned: false, valid: true, profileName: '' }, `Inherit: “${characterFallback}”`);
+        characterSelect.disabled = !character;
+        characterSelect.dataset.promptTagsDisabled = String(!character);
+
+        setAssignmentSelect(presetSelect, presetAvailable ? presetState : { assigned: false, valid: true, profileName: '' }, `Inherit: “${presetFallback}”`);
         presetSelect.disabled = !presetAvailable;
         presetSelect.dataset.promptTagsDisabled = String(!presetAvailable);
         presetSelect.title = presetAvailable
             ? `Applies while “${getCurrentPresetName()}” is equipped.`
             : 'Preset bindings apply to Chat Completion presets.';
 
-        const character = ctx.characters?.[ctx.characterId];
-        setAssignmentSelect(characterSelect, character ? characterState : { assigned: false, valid: true, profileName: '' });
-        characterSelect.disabled = !character;
-        characterSelect.dataset.promptTagsDisabled = String(!character);
-        setAssignmentSelect(chatSelect, chatState);
-        chatSelect.disabled = !ctx.chatMetadata;
-        chatSelect.dataset.promptTagsDisabled = String(!ctx.chatMetadata);
+        setScopeNote(chatScopeNote, 'chat', chatState, resolved, !!ctx.chatMetadata);
+        setScopeNote(characterScopeNote, 'character', characterState, resolved, !!character);
+        setScopeNote(presetScopeNote, 'preset', presetState, resolved, presetAvailable);
+        setScopeNote(defaultScopeNote, 'global', defaultState, resolved);
 
         const statusText = {
             chat: `Using “${resolved.name}” for this chat through a chat override.`,
@@ -882,9 +1295,9 @@ export function renderSettings() {
             preset: `Using “${resolved.name}” because the equipped preset is bound to it.`,
             global: `Using “${resolved.name}” as the default profile.`,
         }[resolved.scope];
-        const invalidAssignments = [characterState, chatState, presetState].filter(state => state.assigned && !state.valid);
+        const invalidAssignments = [chatState, characterState, presetState].filter(state => state.assigned && !state.valid);
         const invalidNote = invalidAssignments.length
-            ? ` An override references an unavailable profile (${invalidAssignments.map(state => `“${state.reference}”`).join(', ')}); choose “Use inherited profile” to clear it.`
+            ? ` Unavailable assignments: ${invalidAssignments.map(state => `${scopeLabels[state.scope]} “${state.reference}”`).join(', ')}. Choose the inherited option to clear them.`
             : '';
         activeNote.textContent = (editingProfile === resolved.name
             ? statusText
@@ -902,6 +1315,7 @@ export function renderSettings() {
 
     enabledBox.addEventListener('change', () => {
         setEnabled(enabledBox.checked);
+        markSettingsQueued();
         conflictSignature = '';
         storyOperation = null;
         refresh();
@@ -915,7 +1329,7 @@ export function renderSettings() {
 
     defaultSelect.addEventListener('change', () => {
         setActiveProfile(defaultSelect.value);
-        editingProfile = defaultSelect.value;
+        markSettingsQueued();
         conflictSignature = '';
         storyOperation = null;
         refresh();
@@ -932,6 +1346,7 @@ export function renderSettings() {
                 return;
             }
             editingProfile = name;
+            markSettingsQueued();
             refresh();
         });
     });
@@ -947,6 +1362,7 @@ export function renderSettings() {
                 Object.assign(rules[section.id], defaults[section.id]);
             }
             save();
+            markSettingsQueued();
             storyOperation = null;
             conflictSignature = '';
             toast(`Reset “${editingProfile}”.`, 'success');
@@ -966,6 +1382,7 @@ export function renderSettings() {
                 return;
             }
             editingProfile = name;
+            markSettingsQueued();
             refresh();
         });
     });
@@ -982,6 +1399,7 @@ export function renderSettings() {
             }
             toast(`Deleted “${current}”.`, 'success');
             editingProfile = resolveProfile().name;
+            markSettingsQueued();
             conflictSignature = '';
             storyOperation = null;
             refresh();
@@ -1009,10 +1427,13 @@ export function renderSettings() {
                     return;
                 }
                 if (file.size > MAX_IMPORT_BYTES) {
-                    toast('That import is too large. Choose a file smaller than 1 MB.', 'error');
+                    const message = 'That import is too large. Choose a file smaller than 1 MB.';
+                    renderImportReport({ error: message, imported: [], rejected: [] });
+                    toast(message, 'error');
                     return;
                 }
                 const result = importProfiles(await file.text());
+                renderImportReport(result);
                 if (result.error) {
                     toast(result.error, 'error');
                     return;
@@ -1024,8 +1445,12 @@ export function renderSettings() {
                     toast(`Imported ${result.imported.length} ${noun}.`, 'success');
                 }
                 editingProfile = result.imported[0] ?? editingProfile;
+                markSettingsQueued();
                 refresh();
-            });
+            }, { onError: message => {
+                renderImportReport({ error: message, imported: [], rejected: [] });
+                toast(message, 'error');
+            } });
         });
         picker.click();
     });
@@ -1036,7 +1461,7 @@ export function renderSettings() {
             if (!await setCharacterProfile(value)) {
                 throw new Error('The current character is unavailable.');
             }
-            editingProfile = value || resolveProfile().name;
+            markSettingsQueued();
             conflictSignature = '';
             storyOperation = null;
             refresh();
@@ -1050,7 +1475,7 @@ export function renderSettings() {
             refresh();
             return;
         }
-        editingProfile = value || resolveProfile().name;
+        markSettingsQueued();
         conflictSignature = '';
         storyOperation = null;
         refresh();
@@ -1063,7 +1488,6 @@ export function renderSettings() {
             refresh();
             return;
         }
-        editingProfile = value || resolveProfile().name;
         conflictSignature = '';
         storyOperation = null;
         refresh();
@@ -1177,12 +1601,21 @@ export function renderSettings() {
         });
     });
 
+    const unsubscribePresetWriteState = subscribePresetWriteState(() => {
+        if (drawer.isConnected) {
+            updateAutosaveStatus();
+        }
+    });
+    existingCleanup = unsubscribePresetWriteState;
+
     refresh();
     existingRefresh = refresh;
     return refresh;
 }
 
 export function removeSettings() {
+    existingCleanup?.();
+    existingCleanup = null;
     document.getElementById(DRAWER_ID)?.remove();
     existingRefresh = null;
 }

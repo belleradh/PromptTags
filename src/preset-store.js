@@ -36,8 +36,12 @@ const WRITE_DELAY_MS = 400;
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 let cache = null;
-let pendingWrite = null;
+const pendingWrites = new Map();
+const writeStates = new Map();
+const writeStateListeners = new Set();
 let writeTimer = null;
+let writeRevision = 0;
+let writeChain = Promise.resolve();
 
 function context() {
     return SillyTavern.getContext();
@@ -125,6 +129,10 @@ export function readPresetData() {
     }
 
     const presetName = getCurrentPresetName();
+    const pending = pendingWrites.get(presetName);
+    if (pending) {
+        return pending.value;
+    }
     if (cache && cache.presetName === presetName) {
         return cache.data;
     }
@@ -145,35 +153,91 @@ export function invalidatePresetCache() {
     cache = null;
 }
 
-function flushWrite() {
+function setWriteState(presetName, status, error = '') {
+    const next = { presetName, status, error: String(error || '') };
+    const previous = writeStates.get(presetName);
+    if (previous?.status === next.status && previous?.error === next.error) {
+        return;
+    }
+
+    writeStates.set(presetName, next);
+    for (const listener of writeStateListeners) {
+        try {
+            listener({ ...next });
+        } catch (listenerError) {
+            console.error('[Prompt Tags] Preset write-state listener failed:', listenerError);
+        }
+    }
+}
+
+function reportWriteFailure(job, error) {
+    const message = error?.message || 'The preset manager is unavailable.';
+    if (job.reportedError === message) {
+        return;
+    }
+    job.reportedError = message;
+    console.error('[Prompt Tags] Failed to save preset data:', error);
+    globalThis.toastr?.error?.(
+        `Could not save prompt tags to “${job.presetName}”. ${message}`,
+        'Prompt Tags',
+    );
+}
+
+async function drainWrites() {
     writeTimer = null;
-    const job = pendingWrite;
-    pendingWrite = null;
-    if (!job) {
-        return Promise.resolve();
+    const attempted = new Set();
+    let firstError = null;
+
+    while (true) {
+        const entry = [...pendingWrites.entries()].find(([, job]) => !attempted.has(job));
+        if (!entry) {
+            break;
+        }
+
+        const [presetName, job] = entry;
+        attempted.add(job);
+        const target = manager();
+        if (!target?.writePresetExtensionField) {
+            const error = new Error('The Chat Completion preset manager is unavailable.');
+            setWriteState(presetName, 'error', error.message);
+            reportWriteFailure(job, error);
+            firstError ??= error;
+            continue;
+        }
+
+        setWriteState(presetName, 'saving');
+        try {
+            await target.writePresetExtensionField({
+                name: presetName,
+                path: PRESET_FIELD_PATH,
+                value: job.value,
+            });
+        } catch (error) {
+            setWriteState(presetName, 'error', error?.message);
+            reportWriteFailure(job, error);
+            firstError ??= error;
+            continue;
+        }
+
+        // A newer edit may have replaced this revision while the host write was in flight.
+        // Remove only the exact revision that reached the server, then loop to save the newer one.
+        if (pendingWrites.get(presetName)?.revision === job.revision) {
+            pendingWrites.delete(presetName);
+            setWriteState(presetName, 'saved');
+        } else {
+            setWriteState(presetName, 'pending');
+        }
     }
 
-    const target = manager();
-    if (!target?.writePresetExtensionField) {
-        return Promise.resolve();
+    if (firstError) {
+        throw firstError;
     }
+}
 
-    return target.writePresetExtensionField({
-        name: job.presetName,
-        path: PRESET_FIELD_PATH,
-        value: job.value,
-    }).catch(error => {
-        console.error('[Prompt Tags] Failed to save preset data:', error);
-        // Row edits are not awaited by the caller, so this is the only place the user would
-        // ever learn the preset did not save. The cache is dropped so the next read shows what
-        // is actually stored rather than the change that failed.
-        globalThis.toastr?.error?.(
-            `Could not save prompt tags to “${job.presetName}”.`,
-            'Prompt Tags',
-        );
-        invalidatePresetCache();
-        throw error;
-    });
+function queueFlush() {
+    const run = writeChain.catch(() => {}).then(() => drainWrites());
+    writeChain = run;
+    return run;
 }
 
 /**
@@ -194,14 +258,20 @@ function mutate(change) {
     }
 
     cache = { presetName, data };
-    pendingWrite = { presetName, value: data };
+    pendingWrites.set(presetName, {
+        presetName,
+        value: data,
+        revision: ++writeRevision,
+        reportedError: '',
+    });
+    setWriteState(presetName, 'pending');
 
     if (writeTimer !== null) {
         clearTimeout(writeTimer);
     }
     // flushWrite reports its own failures. Nothing awaits the timer, so the rejection is
     // swallowed here rather than surfacing as an unhandled promise rejection.
-    writeTimer = setTimeout(() => { flushWrite().catch(() => {}); }, WRITE_DELAY_MS);
+    writeTimer = setTimeout(() => { queueFlush().catch(() => {}); }, WRITE_DELAY_MS);
     return true;
 }
 
@@ -211,7 +281,21 @@ export function flushPresetWrites() {
         clearTimeout(writeTimer);
         writeTimer = null;
     }
-    return flushWrite();
+    return queueFlush();
+}
+
+/** Current persistence state for one preset, used by the settings drawer's autosave status. */
+export function getPresetWriteState(presetName = getCurrentPresetName()) {
+    return { ...(writeStates.get(presetName) ?? { presetName, status: 'saved', error: '' }) };
+}
+
+/** Subscribes to preset persistence changes. Returns a cleanup function. */
+export function subscribePresetWriteState(listener) {
+    if (typeof listener !== 'function') {
+        return () => {};
+    }
+    writeStateListeners.add(listener);
+    return () => writeStateListeners.delete(listener);
 }
 
 /** The explicit rule overrides stored on the equipped preset. */
@@ -241,6 +325,35 @@ export function setPresetRule(identifier, rule) {
             return false;
         }
         data.rules[identifier] = normalizeRuleFields(rule, existing ?? createBlankRule());
+        return true;
+    });
+}
+
+/** Applies several complete rule overrides in one all-or-nothing preset mutation. */
+export function setPresetRules(updates) {
+    if (!isPlainObject(updates)) {
+        return false;
+    }
+
+    const entries = Object.entries(updates);
+    if (!entries.length || entries.some(([identifier]) => !isTaggablePromptIdentifier(identifier))) {
+        return false;
+    }
+
+    return mutate(data => {
+        const next = { ...data.rules };
+        let changed = false;
+        for (const [identifier, rule] of entries) {
+            const normalized = normalizeRuleFields(rule, next[identifier] ?? createBlankRule());
+            if (JSON.stringify(next[identifier]) !== JSON.stringify(normalized)) {
+                next[identifier] = normalized;
+                changed = true;
+            }
+        }
+        if (!changed || Object.keys(next).length > MAX_PRESET_RULES) {
+            return false;
+        }
+        data.rules = next;
         return true;
     });
 }

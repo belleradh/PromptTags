@@ -1,12 +1,15 @@
-import { installHook, uninstallHook } from './src/hook.js';
+import { installHook, setHookActive, uninstallHook } from './src/hook.js';
 import { registerCommands, setCommandsActive } from './src/commands.js';
 import { removeSettings, renderSettings } from './src/ui.js';
 import { getSettings } from './src/settings.js';
-import { invalidatePresetCache } from './src/preset-store.js';
+import { flushPresetWrites, invalidatePresetCache } from './src/preset-store.js';
 
 let refresh = () => {};
 const subscriptions = [];
 let initialized = false;
+let pagehideHandler = null;
+
+const requestPresetFlush = () => flushPresetWrites().catch(() => {});
 
 function subscribe(eventType, handler) {
     if (!eventType) {
@@ -23,13 +26,16 @@ export function init() {
         if (typeof renderedRefresh === 'function') {
             refresh = renderedRefresh;
         }
+        setHookActive(true);
         registerCommands(() => refresh());
         installHook();
+        requestPresetFlush();
         return;
     }
 
     initialized = true;
     setCommandsActive(true);
+    setHookActive(true);
     const ctx = SillyTavern.getContext();
     const events = ctx.eventTypes;
 
@@ -46,7 +52,11 @@ export function init() {
     // The prompt manager is built lazily, so it may not exist yet when the app boots on
     // Text Completion. Re-attempting is cheap and idempotent.
     const retry = () => {
+        if (!initialized) {
+            return;
+        }
         // Equipping another preset swaps the stored rules and the prompt list behind them.
+        requestPresetFlush();
         invalidatePresetCache();
         installHook();
         registerCommands(() => refresh());
@@ -58,22 +68,38 @@ export function init() {
     subscribe(events.SETTINGS_UPDATED, retry);
     subscribe(events.PRESET_CHANGED, retry);
 
+    pagehideHandler = () => { requestPresetFlush(); };
+    globalThis.addEventListener?.('pagehide', pagehideHandler);
+
     // Character and chat scoped profiles change what is in force.
     subscribe(events.CHAT_CHANGED, () => {
+        if (!initialized) {
+            return;
+        }
+        requestPresetFlush();
         invalidatePresetCache();
         installHook();
         refresh();
     });
 }
 
-export function deactivate() {
+export async function deactivate() {
     if (!initialized) {
         return;
     }
 
     initialized = false;
     setCommandsActive(false);
+    setHookActive(false);
     uninstallHook();
+
+    if (pagehideHandler) {
+        globalThis.removeEventListener?.('pagehide', pagehideHandler);
+        pagehideHandler = null;
+    }
+
+    const presetFlush = requestPresetFlush();
+
     removeSettings();
 
     const { eventSource } = SillyTavern.getContext();
@@ -83,4 +109,5 @@ export function deactivate() {
     }
 
     refresh = () => {};
+    await presetFlush;
 }

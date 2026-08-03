@@ -123,6 +123,16 @@ The interface is flat. Grouping comes from spacing, thin host-colored borders, a
 
 Each rule keeps its checkbox, name, tag field, and custom-wrapper action together. Common rules begin open; less-used groups remain one click away.
 
+### Effective State Overview
+
+The drawer starts with a compact status strip for the effective profile, its source, the current preset, and autosave state. Scope selectors follow runtime precedence from chat to default and explain inherited or shadowed assignments in text.
+
+### Preset Overrides
+
+Known prompt rows display the effective profile rule and remain read-only until Override is enabled. Preset-only prompts use ordinary editable controls. Inherited, overridden, and custom states always have text labels; disabled overrides remain visible when filtering to overrides. Search filters presentation only, never bulk-action scope.
+
+**The Two Bulk Actions Rule.** Disable all effective tags creates explicit disabled overrides where needed. Remove all overrides deletes preset ownership and clearly states that known prompts return to profile behavior.
+
 ## Do's and Don'ts
 
 ### Do:

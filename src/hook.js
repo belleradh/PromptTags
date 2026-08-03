@@ -3,6 +3,7 @@ import { applyWrap } from './wrap.js';
 import { getActiveRules, isEnabled } from './settings.js';
 
 let patch = null;
+let hookActive = true;
 
 /**
  * Wraps one prepared prompt in place.
@@ -12,6 +13,10 @@ let patch = null;
  * message content, they survive squashSystemMessages and every prompt post-processing mode.
  */
 function transform(prepared) {
+    if (!hookActive) {
+        return;
+    }
+
     if (!prepared || typeof prepared.content !== 'string') {
         return;
     }
@@ -43,6 +48,10 @@ function transform(prepared) {
  * @returns {boolean} Whether the hook is installed.
  */
 export function installHook() {
+    if (!hookActive) {
+        return false;
+    }
+
     const promptManager = SillyTavern.getContext()?.promptManager;
     if (!promptManager || typeof promptManager.preparePrompt !== 'function') {
         return false;
@@ -70,7 +79,11 @@ export function installHook() {
     const wrapper = function (prompt, originalContent = null) {
         const prepared = original(prompt, originalContent);
         try {
-            transform(prepared);
+            // A later extension may retain this wrapper after replacing the live method. The
+            // ownership check keeps that stale wrapper inert if Prompt Tags is installed again.
+            if (patch?.wrapper === wrapper) {
+                transform(prepared);
+            }
         } catch (error) {
             console.error('[Prompt Tags] Failed to wrap a prompt section:', error);
         }
@@ -80,6 +93,10 @@ export function installHook() {
 
     patch = { promptManager, previous, hadOwnProperty, wrapper };
     return true;
+}
+
+export function setHookActive(value) {
+    hookActive = !!value;
 }
 
 export function uninstallHook() {

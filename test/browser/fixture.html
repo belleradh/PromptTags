@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Prompt Tags settings fixture</title>
+    <link rel="stylesheet" href="/style.css">
+    <style>
+        :root {
+            --SmartThemeBorderColor: oklch(52% 0.02 250);
+            --SmartThemeQuoteColor: oklch(72% 0.12 240);
+            --SmartThemeBodyColor: oklch(22% 0.015 250);
+            --SmartThemeBlurTintColor: oklch(25% 0.015 250);
+            color: oklch(92% 0.01 250);
+            background: var(--SmartThemeBodyColor);
+            font-family: system-ui, sans-serif;
+        }
+        body { margin: 0 auto; max-width: 72rem; padding: 1rem; }
+        button, input, select, textarea, summary.menu_button {
+            box-sizing: border-box;
+            border: 1px solid var(--SmartThemeBorderColor);
+            border-radius: 6px;
+            color: inherit;
+            background: oklch(28% 0.015 250);
+        }
+        input, select, textarea { padding: 0.4rem; }
+        button, summary.menu_button { padding: 0.4rem 0.55rem; }
+        .inline-drawer-header { display: flex; justify-content: space-between; padding: 0.6rem 0; }
+        .checkbox_label { display: flex; align-items: center; gap: 0.35rem; }
+    </style>
+</head>
+<body>
+    <main id="extensions_settings2"></main>
+    <textarea id="wi_format_textarea" hidden></textarea>
+    <textarea id="personality_format_textarea" hidden></textarea>
+    <textarea id="scenario_format_textarea" hidden></textarea>
+    <textarea id="context_story_string" hidden></textarea>
+    <script type="module">
+        const presetData = { version: 1, profileId: '', rules: {} };
+        const openaiManager = {
+            getSelectedPresetName: () => 'Creative',
+            readPresetExtensionField: () => structuredClone(presetData),
+            writePresetExtensionField: async ({ value }) => {
+                Object.assign(presetData, structuredClone(value));
+                window.__presetWrites++;
+            },
+        };
+        const contextManager = {
+            getSelectedPresetName: () => 'Roleplay Context',
+            getPresetList: () => ['Roleplay Context'],
+        };
+        const context = {
+            extensionSettings: {},
+            mainApi: 'openai',
+            promptManager: {
+                serviceSettings: {
+                    prompts: [
+                        { identifier: 'worldInfoBefore', name: 'World Info Before' },
+                        { identifier: 'charDescription', name: 'Character Description' },
+                        { identifier: 'houseRules', name: 'House Rules' },
+                    ],
+                },
+            },
+            chatCompletionSettings: {
+                wi_format: '<world>{0}</world>',
+                personality_format: '{{personality}}',
+                scenario_format: '{{scenario}}',
+            },
+            powerUserSettings: {
+                context: { story_string: '{{#if description}}{{description}}{{/if}}' },
+            },
+            characters: [{ data: { extensions: {} } }],
+            characterId: 0,
+            chatMetadata: {},
+            getPresetManager: api => api === 'openai' ? openaiManager : api === 'context' ? contextManager : null,
+            saveSettingsDebounced: () => { window.__settingsSaves++; },
+            saveMetadataDebounced: () => {},
+            writeExtensionField: async () => true,
+            substituteParams: value => value,
+            Popup: { show: { confirm: async () => 'affirmative' } },
+            POPUP_RESULT: { AFFIRMATIVE: 'affirmative' },
+            POPUP_TYPE: { INPUT: 'input', CONFIRM: 'confirm' },
+            callGenericPopup: async () => true,
+        };
+
+        window.__presetData = presetData;
+        window.__presetWrites = 0;
+        window.__settingsSaves = 0;
+        window.__context = context;
+        window.toastr = { info() {}, success() {}, warning() {}, error() {} };
+        window.SillyTavern = { getContext: () => context };
+
+        const { renderSettings } = await import('/src/ui.js');
+        window.__promptTagsRefresh = renderSettings();
+        window.__ready = true;
+    </script>
+</body>
+</html>

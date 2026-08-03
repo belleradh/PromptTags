@@ -10,8 +10,22 @@ import { suggestTagName } from '../src/sections.js';
  * `stored` is what the host would hold in the preset's extensions field, so a write followed by a
  * cache invalidation reads back the same way it would in the app.
  */
-function stubContext({ preset = 'Preset A', prompts = [], stored = null, mainApi = 'openai', failWrites = false } = {}) {
-    const state = { preset, prompts, stored, writes: [], reads: 0, failWrites, toasts: [] };
+function stubContext({ preset = 'Preset A', prompts = [], stored = null, mainApi = 'openai', failWrites = false, failPresets = [] } = {}) {
+    const state = {
+        preset,
+        prompts,
+        stored,
+        writes: [],
+        reads: 0,
+        failWrites,
+        failPresets: new Set(failPresets),
+        toasts: [],
+        managerAvailable: true,
+        blockWrites: false,
+        writeReleases: [],
+        activeWrites: 0,
+        maxActiveWrites: 0,
+    };
 
     globalThis.toastr = { error: (message, title) => state.toasts.push({ message, title }) };
 
@@ -19,7 +33,7 @@ function stubContext({ preset = 'Preset A', prompts = [], stored = null, mainApi
         getContext: () => ({
             mainApi,
             promptManager: { serviceSettings: { prompts: state.prompts } },
-            getPresetManager: (apiId) => (apiId === 'openai' ? {
+            getPresetManager: (apiId) => (apiId === 'openai' && state.managerAvailable ? {
                 getSelectedPresetName: () => state.preset,
                 readPresetExtensionField: ({ path }) => {
                     state.reads++;
@@ -28,10 +42,19 @@ function stubContext({ preset = 'Preset A', prompts = [], stored = null, mainApi
                 },
                 writePresetExtensionField: async ({ name, path, value }) => {
                     state.writes.push({ name, path, value });
-                    if (state.failWrites) {
-                        throw new Error('server refused the preset');
+                    state.activeWrites++;
+                    state.maxActiveWrites = Math.max(state.maxActiveWrites, state.activeWrites);
+                    try {
+                        if (state.blockWrites) {
+                            await new Promise(resolve => state.writeReleases.push(resolve));
+                        }
+                        if (state.failWrites || state.failPresets.has(name)) {
+                            throw new Error('server refused the preset');
+                        }
+                        state.stored = value;
+                    } finally {
+                        state.activeWrites--;
                     }
-                    state.stored = value;
                 },
             } : null),
         }),
@@ -193,6 +216,22 @@ test('equipping another preset reads that preset\'s own rules', async () => {
     assert.equal(store.getPresetRuleOverrides().custom.tag, 'from_b');
 });
 
+test('edits for two presets are retained when the selection changes before flushing', async () => {
+    const state = reset({ prompts: [{ identifier: 'custom', name: 'Custom' }] });
+    store.setPresetRule('custom', { enabled: true, tag: 'from_a' });
+
+    state.preset = 'Preset B';
+    state.stored = null;
+    store.invalidatePresetCache();
+    store.setPresetRule('custom', { enabled: true, tag: 'from_b' });
+    await store.flushPresetWrites();
+
+    assert.deepEqual(state.writes.map(write => [write.name, write.value.rules.custom.tag]), [
+        ['Preset A', 'from_a'],
+        ['Preset B', 'from_b'],
+    ]);
+});
+
 test('clearPresetRule removes a single entry and clearAll empties the map', async () => {
     reset({ prompts: [{ identifier: 'one', name: 'One' }, { identifier: 'two', name: 'Two' }] });
 
@@ -208,6 +247,19 @@ test('clearPresetRule removes a single entry and clearAll empties the map', asyn
     store.clearAllPresetRules();
     await store.flushPresetWrites();
     assert.deepEqual(store.getPresetRuleOverrides(), {});
+});
+
+test('setPresetRules applies a group of overrides atomically', async () => {
+    const state = reset({ prompts: [{ identifier: 'one' }, { identifier: 'two' }] });
+
+    assert.equal(store.setPresetRules({
+        one: { enabled: false, tag: 'one' },
+        two: { enabled: false, tag: 'two' },
+    }), true);
+    await store.flushPresetWrites();
+
+    assert.equal(state.writes.length, 1);
+    assert.deepEqual(Object.keys(state.stored.rules).sort(), ['one', 'two']);
 });
 
 test('setPresetRule refuses identifiers that must never be block tagged', () => {
@@ -240,7 +292,7 @@ test('profile bindings round-trip', async () => {
     assert.equal(store.getPresetProfileId(), '');
 });
 
-test('a failed save is reported and does not leave the failed change cached', async () => {
+test('a failed save is reported, retained, and can be retried', async () => {
     const state = reset({
         prompts: [{ identifier: 'custom', name: 'Custom' }],
         stored: { rules: { custom: { enabled: true, tag: 'original' } } },
@@ -252,7 +304,73 @@ test('a failed save is reported and does not leave the failed change cached', as
 
     assert.equal(state.toasts.length, 1);
     assert.match(state.toasts[0].message, /Preset A/);
-    assert.equal(store.getPresetRuleOverrides().custom.tag, 'original', 'the failed change stayed cached');
+    assert.equal(store.getPresetRuleOverrides().custom.tag, 'doomed');
+    assert.equal(store.getPresetWriteState().status, 'error');
+
+    state.failWrites = false;
+    await store.flushPresetWrites();
+    assert.equal(state.writes.length, 2);
+    assert.equal(state.stored.rules.custom.tag, 'doomed');
+    assert.equal(store.getPresetWriteState().status, 'saved');
+});
+
+test('a failed preset does not starve writes for later presets', async () => {
+    const state = reset({
+        prompts: [{ identifier: 'custom', name: 'Custom' }],
+        failPresets: ['Preset A'],
+    });
+    store.setPresetRule('custom', { enabled: true, tag: 'from_a' });
+
+    state.preset = 'Preset B';
+    state.stored = null;
+    store.invalidatePresetCache();
+    store.setPresetRule('custom', { enabled: true, tag: 'from_b' });
+
+    await assert.rejects(() => store.flushPresetWrites(), /server refused the preset/);
+    assert.deepEqual(state.writes.map(write => write.name), ['Preset A', 'Preset B']);
+    assert.equal(store.getPresetWriteState('Preset A').status, 'error');
+    assert.equal(store.getPresetWriteState('Preset B').status, 'saved');
+
+    state.failPresets.clear();
+    await store.flushPresetWrites();
+    assert.deepEqual(state.writes.map(write => write.name), ['Preset A', 'Preset B', 'Preset A']);
+});
+
+test('a pending write survives temporary preset-manager unavailability', async () => {
+    const state = reset({ prompts: [{ identifier: 'custom', name: 'Custom' }] });
+    store.setPresetRule('custom', { enabled: true, tag: 'kept' });
+    state.managerAvailable = false;
+
+    await assert.rejects(() => store.flushPresetWrites(), /manager is unavailable/);
+    assert.equal(store.getPresetWriteState('Preset A').status, 'error');
+
+    state.managerAvailable = true;
+    await store.flushPresetWrites();
+    assert.equal(state.stored.rules.custom.tag, 'kept');
+});
+
+test('preset writes are serialized and a newer revision wins', async () => {
+    const state = reset({ prompts: [{ identifier: 'custom', name: 'Custom' }] });
+    state.blockWrites = true;
+    store.setPresetRule('custom', { enabled: true, tag: 'first' });
+    const firstFlush = store.flushPresetWrites();
+    await new Promise(resolve => setImmediate(resolve));
+
+    store.setPresetRule('custom', { enabled: true, tag: 'second' });
+    const secondFlush = store.flushPresetWrites();
+    assert.equal(state.activeWrites, 1);
+    assert.equal(state.writeReleases.length, 1);
+
+    state.writeReleases.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(state.activeWrites, 1);
+    assert.equal(state.writeReleases.length, 1);
+    state.writeReleases.shift()();
+
+    await Promise.all([firstFlush, secondFlush]);
+    assert.equal(state.maxActiveWrites, 1);
+    assert.deepEqual(state.writes.map(write => write.value.rules.custom.tag), ['first', 'second']);
+    assert.equal(state.stored.rules.custom.tag, 'second');
 });
 
 test('a failed save on the debounce timer does not raise an unhandled rejection', async () => {
@@ -271,6 +389,8 @@ test('a failed save on the debounce timer does not raise an unhandled rejection'
         assert.deepEqual(rejections, []);
     } finally {
         process.off('unhandledRejection', onRejection);
+        state.failWrites = false;
+        await store.flushPresetWrites();
     }
 });
 

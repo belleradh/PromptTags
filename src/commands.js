@@ -18,6 +18,8 @@ const COMMAND_PROFILE = 'prompttags-profile';
 let onChange = () => {};
 let commandsRegistered = false;
 let extensionActive = true;
+let registeredParser = null;
+const registeredCommandNames = new Set();
 
 function usage() {
     return 'Usage: /prompttags [on|off|toggle]';
@@ -50,10 +52,6 @@ export function isCommandsRegistered() {
 export function registerCommands(refresh) {
     onChange = typeof refresh === 'function' ? refresh : () => {};
 
-    if (commandsRegistered) {
-        return true;
-    }
-
     let ctx;
     try {
         ctx = SillyTavern.getContext();
@@ -68,8 +66,26 @@ export function registerCommands(refresh) {
         return false;
     }
 
+    if (registeredParser !== SlashCommandParser) {
+        registeredParser = SlashCommandParser;
+        registeredCommandNames.clear();
+        commandsRegistered = false;
+    }
+
+    if (commandsRegistered) {
+        return true;
+    }
+
+    const registerCommand = command => {
+        if (registeredCommandNames.has(command.name)) {
+            return;
+        }
+        SlashCommandParser.addCommandObject(command);
+        registeredCommandNames.add(command.name);
+    };
+
     try {
-        SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+        registerCommand(SlashCommand.fromProps({
             name: COMMAND_ENABLE,
             callback: (_named, unnamed) => {
                 if (!extensionActive) {
@@ -98,7 +114,7 @@ export function registerCommands(refresh) {
             helpString: 'Enables, disables, or toggles Prompt Tags. With no argument, it toggles.',
         }));
 
-        SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+        registerCommand(SlashCommand.fromProps({
             name: COMMAND_SET,
             callback: (named) => {
                 if (!extensionActive) {
@@ -164,7 +180,7 @@ export function registerCommands(refresh) {
             helpString: 'Changes the tag name or enabled state of one section in a profile.',
         }));
 
-        SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+        registerCommand(SlashCommand.fromProps({
             name: COMMAND_PROFILE,
             callback: (_named, unnamed) => {
                 if (!extensionActive) {
@@ -200,6 +216,7 @@ export function registerCommands(refresh) {
         return false;
     }
 
-    commandsRegistered = true;
+    commandsRegistered = [COMMAND_ENABLE, COMMAND_SET, COMMAND_PROFILE]
+        .every(name => registeredCommandNames.has(name));
     return true;
 }

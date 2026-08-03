@@ -30,6 +30,7 @@ Plain, practical, and precise. The interface should sound like a dependable tool
 
 - **Lead with the next useful action.** Installation and common section settings come before internals and edge cases.
 - **Make scope visible.** Always show which profile is being edited and why a profile is active.
+- **Distinguish inheritance from ownership.** Preset controls must show effective inherited values without implying that those values are stored on the preset.
 - **Keep power available, not prominent.** Common settings stay open; specialized sections and custom wrappers use progressive disclosure.
 - **Use SillyBunny's language and components.** The extension should feel native while improving hierarchy and accessibility.
 - **Protect existing work.** Destructive actions require confirmation, and template changes explain their backup or copy behavior.

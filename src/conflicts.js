@@ -26,6 +26,7 @@ export function detectConflicts(input) {
             id: FIX_WI_FORMAT,
             message: 'World Info Format already adds formatting. Prompt Tags would create nested wrappers.',
             fix: FIX_WI_FORMAT,
+            currentValue: String(input.wiFormat ?? ''),
         });
     }
 
@@ -34,6 +35,7 @@ export function detectConflicts(input) {
             id: FIX_PERSONALITY_FORMAT,
             message: 'Personality Format already adds formatting. Prompt Tags would create nested wrappers.',
             fix: FIX_PERSONALITY_FORMAT,
+            currentValue: String(input.personalityFormat ?? ''),
         });
     }
 
@@ -42,6 +44,7 @@ export function detectConflicts(input) {
             id: FIX_SCENARIO_FORMAT,
             message: 'Scenario Format already adds formatting. Prompt Tags would create nested wrappers.',
             fix: FIX_SCENARIO_FORMAT,
+            currentValue: String(input.scenarioFormat ?? ''),
         });
     }
 
@@ -69,37 +72,51 @@ export function detectLiveConflicts(rules) {
     });
 }
 
-/** Resets one of the overlapping format settings back to its shipped default. */
-export function applyFix(fix) {
+const fixDetails = {
+    [FIX_WI_FORMAT]: { defaultValue: DEFAULT_WI_FORMAT, input: '#wi_format_textarea', label: 'World Info Format' },
+    [FIX_PERSONALITY_FORMAT]: { defaultValue: DEFAULT_PERSONALITY_FORMAT, input: '#personality_format_textarea', label: 'Personality Format' },
+    [FIX_SCENARIO_FORMAT]: { defaultValue: DEFAULT_SCENARIO_FORMAT, input: '#scenario_format_textarea', label: 'Scenario Format' },
+};
+
+function getPresetName(ctx) {
+    const name = ctx.getPresetManager?.('openai')?.getSelectedPresetName?.();
+    return typeof name === 'string' ? name : '';
+}
+
+/** Captures the exact host settings object and preset that a conflict belongs to. */
+export function captureFixTarget(fix) {
     const ctx = SillyTavern.getContext();
-    const settings = ctx.chatCompletionSettings;
-    if (!settings) {
+    if (!fixDetails[fix] || !ctx.chatCompletionSettings) {
+        return null;
+    }
+
+    return {
+        fix,
+        settings: ctx.chatCompletionSettings,
+        mainApi: String(ctx.mainApi ?? ''),
+        presetName: getPresetName(ctx),
+        currentValue: String(ctx.chatCompletionSettings[fix] ?? ''),
+    };
+}
+
+function isCurrentTarget(ctx, target) {
+    return target?.settings === ctx.chatCompletionSettings
+        && target.mainApi === String(ctx.mainApi ?? '')
+        && target.presetName === getPresetName(ctx)
+        && target.currentValue === String(ctx.chatCompletionSettings?.[target.fix] ?? '');
+}
+
+function writeFormat(ctx, fix, value) {
+    const details = fixDetails[fix];
+    if (!details || !ctx.chatCompletionSettings) {
         return false;
     }
 
-    switch (fix) {
-        case FIX_WI_FORMAT:
-            settings.wi_format = DEFAULT_WI_FORMAT;
-            break;
-        case FIX_PERSONALITY_FORMAT:
-            settings.personality_format = DEFAULT_PERSONALITY_FORMAT;
-            break;
-        case FIX_SCENARIO_FORMAT:
-            settings.scenario_format = DEFAULT_SCENARIO_FORMAT;
-            break;
-        default:
-            return false;
-    }
+    ctx.chatCompletionSettings[fix] = value;
 
-    // Keep the visible inputs in step with the values we just changed.
-    const inputId = {
-        [FIX_WI_FORMAT]: '#wi_format_textarea',
-        [FIX_PERSONALITY_FORMAT]: '#personality_format_textarea',
-        [FIX_SCENARIO_FORMAT]: '#scenario_format_textarea',
-    }[fix];
-    const input = inputId && typeof document !== 'undefined' ? document.querySelector(inputId) : null;
+    const input = typeof document !== 'undefined' ? document.querySelector(details.input) : null;
     if (input) {
-        input.value = settings[fix];
+        input.value = value;
         if (typeof Event === 'function') {
             input.dispatchEvent(new Event('input', { bubbles: true }));
         }
@@ -107,4 +124,48 @@ export function applyFix(fix) {
 
     ctx.saveSettingsDebounced();
     return true;
+}
+
+/** Replaces one overlapping format and returns the exact value needed for a guarded undo. */
+export function applyFix(fix, target = captureFixTarget(fix)) {
+    const ctx = SillyTavern.getContext();
+    const details = fixDetails[fix];
+    if (!details || target?.fix !== fix || !isCurrentTarget(ctx, target)) {
+        return false;
+    }
+
+    const previousValue = target.currentValue;
+    if (!writeFormat(ctx, fix, details.defaultValue)) {
+        return false;
+    }
+    return {
+        fix,
+        label: details.label,
+        previousValue,
+        appliedValue: details.defaultValue,
+        settings: target.settings,
+        mainApi: target.mainApi,
+        presetName: target.presetName,
+    };
+}
+
+/** Restores a conflict fix only when the host value has not changed in the meantime. */
+export function undoFix(token) {
+    const ctx = SillyTavern.getContext();
+    const details = fixDetails[token?.fix];
+    if (!details || !ctx.chatCompletionSettings || typeof token.previousValue !== 'string') {
+        return { ok: false, error: 'That formatting change can no longer be undone.' };
+    }
+    if (token.settings !== ctx.chatCompletionSettings
+        || token.mainApi !== String(ctx.mainApi ?? '')
+        || token.presetName !== getPresetName(ctx)) {
+        return { ok: false, error: `${details.label} belongs to a different preset, so Prompt Tags did not overwrite it.` };
+    }
+    if (String(ctx.chatCompletionSettings[token.fix] ?? '') !== token.appliedValue) {
+        return { ok: false, error: `${details.label} changed after the reset, so Prompt Tags did not overwrite it.` };
+    }
+    if (!writeFormat(ctx, token.fix, token.previousValue)) {
+        return { ok: false, error: `Could not restore ${details.label}.` };
+    }
+    return { ok: true };
 }

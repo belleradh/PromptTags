@@ -48,12 +48,23 @@ test('command registration can be retried and profile completion stays live', ()
 
     const parser = {
         commands: [],
+        failSecondCommand: true,
         addCommandObject(command) {
+            if (this.commands.some(existing => existing.name === command.name)) {
+                throw new Error(`duplicate command: ${command.name}`);
+            }
+            if (command.name === 'prompttags-set' && this.failSecondCommand) {
+                this.failSecondCommand = false;
+                throw new Error('parser rejected the second command');
+            }
             this.commands.push(command);
         },
     };
     const context = stubContext({ parser });
     getSettings();
+    assert.equal(registerCommands(() => {}), false);
+    assert.deepEqual(parser.commands.map(command => command.name), ['prompttags']);
+
     assert.equal(registerCommands(() => {}), true);
     assert.equal(parser.commands.length, 3);
     assert.equal(registerCommands(() => {}), true);
