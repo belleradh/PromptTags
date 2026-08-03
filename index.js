@@ -2,6 +2,7 @@ import { installHook, uninstallHook } from './src/hook.js';
 import { registerCommands, setCommandsActive } from './src/commands.js';
 import { removeSettings, renderSettings } from './src/ui.js';
 import { getSettings } from './src/settings.js';
+import { invalidatePresetCache } from './src/preset-store.js';
 
 let refresh = () => {};
 const subscriptions = [];
@@ -45,6 +46,8 @@ export function init() {
     // The prompt manager is built lazily, so it may not exist yet when the app boots on
     // Text Completion. Re-attempting is cheap and idempotent.
     const retry = () => {
+        // Equipping another preset swaps the stored rules and the prompt list behind them.
+        invalidatePresetCache();
         installHook();
         registerCommands(() => refresh());
         refresh();
@@ -57,6 +60,7 @@ export function init() {
 
     // Character and chat scoped profiles change what is in force.
     subscribe(events.CHAT_CHANGED, () => {
+        invalidatePresetCache();
         installHook();
         refresh();
     });

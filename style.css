@@ -126,9 +126,23 @@
 
 #promptTags-drawer .promptTags-assignment-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    /* Four scopes; auto-fit keeps them on one row when there is space and wraps when not. */
+    grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
     gap: 0.55rem;
     margin-top: 0.75rem;
+}
+
+#promptTags-drawer .promptTags-preset-sections {
+    margin-top: 0.75rem;
+}
+
+#promptTags-drawer .promptTags-preset-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    margin-top: 0.35rem;
 }
 
 #promptTags-drawer .promptTags-status {

@@ -1,5 +1,14 @@
-import { createDefaultRules, GROUPS, MODULE_NAME, SECTIONS } from './sections.js';
+import { createBlankRule, createDefaultRules, GROUPS, MODULE_NAME, SECTION_IDS, SECTIONS } from './sections.js';
 import { isValidTagName } from './wrap.js';
+import {
+    clearAllPresetRules,
+    clearPresetRule,
+    getCurrentPresetName,
+    getPresetRuleOverrides,
+    isPresetScopeAvailable,
+    listPresetPrompts,
+    setPresetRule,
+} from './preset-store.js';
 import { applyFix, detectLiveConflicts } from './conflicts.js';
 import {
     applyTags,
@@ -19,6 +28,7 @@ import {
     createProfile,
     deleteProfile,
     exportProfiles,
+    getActiveRules,
     getAssignmentState,
     getEditableRules,
     getSettings,
@@ -33,6 +43,7 @@ import {
     setChatProfile,
     setCharacterProfile,
     setEnabled,
+    setPresetProfile,
 } from './settings.js';
 
 const DRAWER_ID = `${MODULE_NAME}-drawer`;
@@ -386,6 +397,7 @@ export function renderSettings() {
         return select;
     };
     const defaultSelect = createAssignment('Default profile', `${MODULE_NAME}-default-profile`);
+    const presetSelect = createAssignment('This preset', `${MODULE_NAME}-preset-profile`);
     const characterSelect = createAssignment('This character', `${MODULE_NAME}-character-profile`);
     const chatSelect = createAssignment('This chat', `${MODULE_NAME}-chat-profile`);
     profileSection.append(assignmentGrid);
@@ -410,6 +422,8 @@ export function renderSettings() {
     rulesSection.append(sectionHeading);
     const sectionHost = el('div', 'promptTags-sections');
     rulesSection.append(sectionHost);
+    const presetHost = el('div', 'promptTags-sections promptTags-preset-sections');
+    rulesSection.append(presetHost);
     content.append(rulesSection);
 
     // Text Completion
@@ -439,6 +453,12 @@ export function renderSettings() {
     let sectionRefs = [];
     let groupRefs = [];
     let builtForProfile = null;
+    let presetRows = [];
+    let presetPrompts = [];
+    let presetWorkingRules = {};
+    let presetCountRef = null;
+    let presetNoteUpdaters = [];
+    let builtForPreset = null;
     const groupOpenState = new Map();
     let storyOperation = null;
     let conflictSignature = '';
@@ -552,10 +572,173 @@ export function renderSettings() {
         builtForProfile = editingProfile;
     };
 
+    const updatePresetCount = () => {
+        if (!presetCountRef) {
+            return;
+        }
+        const tagged = presetPrompts.filter(prompt => presetWorkingRules[prompt.identifier]?.enabled).length;
+        presetCountRef.textContent = `${tagged} of ${presetPrompts.length} tagged`;
+    };
+
+    /**
+     * Renders the prompts belonging to the equipped preset.
+     *
+     * These are stored on the preset itself, so the list and the rules both change when another
+     * preset is equipped. Rows reuse buildSectionRow by presenting each prompt as a section.
+     */
+    const rebuildPresetPrompts = () => {
+        const available = isPresetScopeAvailable();
+        const presetName = available ? getCurrentPresetName() : '';
+
+        if (!available) {
+            presetHost.replaceChildren();
+            const note = el('p', 'promptTags-note', 'Preset prompts apply to Chat Completion. Switch to a Chat Completion API to tag them.');
+            presetHost.append(note);
+            presetRows = [];
+            presetNoteUpdaters = [];
+            presetCountRef = null;
+            builtForPreset = null;
+            return;
+        }
+
+        const overrides = getPresetRuleOverrides();
+        presetPrompts = listPresetPrompts(SECTION_IDS);
+
+        // Keyed on the preset and its prompt list only, deliberately not on the stored rules.
+        // Saving a preset field makes the host save settings, which brings us back here; if
+        // storing the first rule for a prompt counted as a change, the panel would rebuild
+        // underneath the user and take focus out of the field they are typing in. Callers that
+        // really do replace the rules (clear, revert) set builtForPreset to null instead.
+        const signature = JSON.stringify([presetName, presetPrompts.map(p => p.identifier)]);
+        if (builtForPreset === signature && presetRows.length) {
+            for (const row of presetRows) {
+                row.sync();
+            }
+            for (const updateNote of presetNoteUpdaters) {
+                updateNote();
+            }
+            updatePresetCount();
+            return;
+        }
+
+        presetWorkingRules = {};
+        for (const prompt of presetPrompts) {
+            presetWorkingRules[prompt.identifier] = overrides[prompt.identifier]
+                ? { ...overrides[prompt.identifier] }
+                : createBlankRule(prompt.suggestedTag);
+        }
+
+        presetHost.replaceChildren();
+        presetRows = [];
+        presetNoteUpdaters = [];
+
+        const details = el('details', 'promptTags-group');
+        const openKey = '__preset__';
+        details.open = groupOpenState.has(openKey) ? groupOpenState.get(openKey) : false;
+        details.addEventListener('toggle', () => groupOpenState.set(openKey, details.open));
+
+        const summary = el('summary', 'promptTags-group-summary');
+        summary.append(el('span', 'promptTags-group-label', `Prompts in “${presetName}”`));
+        presetCountRef = el('span', 'promptTags-group-count');
+        summary.append(presetCountRef);
+        details.append(summary);
+
+        const groupBody = el('div', 'promptTags-group-body');
+        groupBody.append(el('small', 'promptTags-note', 'These tags are saved inside this preset and travel with it when the preset is exported. They override the profile for the same prompt.'));
+
+        if (!presetPrompts.length) {
+            presetCountRef.remove();
+            presetCountRef = null;
+            groupBody.append(el('p', 'promptTags-note', 'This preset has no taggable prompts yet. Add one in the Prompt Manager.'));
+            details.append(groupBody);
+            presetHost.append(details);
+            builtForPreset = signature;
+            return;
+        }
+
+        const groupActions = el('div', 'promptTags-actions promptTags-group-actions');
+        const disableAllButton = actionButton('Disable all', 'fa-xmark');
+        const clearAllButton = actionButton('Clear preset tags', 'fa-eraser');
+        groupActions.append(disableAllButton, clearAllButton);
+        groupBody.append(groupActions);
+
+        disableAllButton.addEventListener('click', () => {
+            for (const identifier of Object.keys(presetWorkingRules)) {
+                if (presetWorkingRules[identifier].enabled) {
+                    presetWorkingRules[identifier].enabled = false;
+                    setPresetRule(identifier, presetWorkingRules[identifier]);
+                }
+            }
+            for (const row of presetRows) {
+                row.sync();
+            }
+            updatePresetCount();
+        });
+
+        clearAllButton.addEventListener('click', () => {
+            runAsyncAction(clearAllButton, async () => {
+                if (!await confirmAction('Clear preset tags', `Remove every prompt tag stored in “${presetName}”?`)) {
+                    return;
+                }
+                clearAllPresetRules();
+                builtForPreset = null;
+                rebuildPresetPrompts();
+            });
+        });
+
+        for (const prompt of presetPrompts) {
+            const meta = el('div', 'promptTags-preset-meta');
+            const overrideNote = el('small', 'promptTags-note');
+            const revertButton = actionButton('Use profile setting', 'fa-rotate-left');
+            meta.append(overrideNote, revertButton);
+
+            const updateOverrideNote = () => {
+                const stored = Object.hasOwn(getPresetRuleOverrides(), prompt.identifier);
+                revertButton.hidden = !stored;
+                if (stored && prompt.isKnownSection) {
+                    overrideNote.textContent = 'Overrides the profile setting for this section.';
+                } else if (prompt.isKnownSection) {
+                    overrideNote.textContent = 'Currently follows the profile.';
+                } else if (stored) {
+                    overrideNote.textContent = 'Saved in this preset.';
+                } else {
+                    overrideNote.textContent = 'Not tagged in this preset yet.';
+                }
+            };
+
+            revertButton.addEventListener('click', () => {
+                clearPresetRule(prompt.identifier);
+                builtForPreset = null;
+                rebuildPresetPrompts();
+            });
+
+            const descriptor = { id: prompt.identifier, label: prompt.label, tag: prompt.suggestedTag };
+            const row = buildSectionRow(descriptor, presetWorkingRules, () => {
+                setPresetRule(prompt.identifier, presetWorkingRules[prompt.identifier]);
+                updatePresetCount();
+                updateOverrideNote();
+            });
+
+            row.wrapper.append(meta);
+            updateOverrideNote();
+
+            groupBody.append(row.wrapper);
+            presetRows.push(row);
+            presetNoteUpdaters.push(updateOverrideNote);
+        }
+
+        details.append(groupBody);
+        presetHost.append(details);
+        updatePresetCount();
+        builtForPreset = signature;
+    };
+
     function renderConflicts() {
         const settings = getSettings();
         const resolved = resolveProfile();
-        const rules = getEditableRules(resolved.name) ?? {};
+        // The effective rules, not just the profile's: a preset override can enable a section
+        // the profile leaves off, and that section can still collide with a host format setting.
+        const rules = getActiveRules();
         const conflicts = detectLiveConflicts(rules);
 
         const signature = JSON.stringify({
@@ -667,6 +850,8 @@ export function renderSettings() {
         const resolved = resolveProfile();
         const characterState = getAssignmentState('character');
         const chatState = getAssignmentState('chat');
+        const presetState = getAssignmentState('preset');
+        const presetAvailable = isPresetScopeAvailable();
 
         enabledBox.checked = !!settings.enabled;
 
@@ -675,6 +860,13 @@ export function renderSettings() {
 
         fillProfileSelect(defaultSelect);
         defaultSelect.value = settings.activeProfile;
+
+        setAssignmentSelect(presetSelect, presetAvailable ? presetState : { assigned: false, valid: true, profileName: '' });
+        presetSelect.disabled = !presetAvailable;
+        presetSelect.dataset.promptTagsDisabled = String(!presetAvailable);
+        presetSelect.title = presetAvailable
+            ? `Applies while “${getCurrentPresetName()}” is equipped.`
+            : 'Preset bindings apply to Chat Completion presets.';
 
         const character = ctx.characters?.[ctx.characterId];
         setAssignmentSelect(characterSelect, character ? characterState : { assigned: false, valid: true, profileName: '' });
@@ -687,9 +879,10 @@ export function renderSettings() {
         const statusText = {
             chat: `Using “${resolved.name}” for this chat through a chat override.`,
             character: `Using “${resolved.name}” through this character's override.`,
+            preset: `Using “${resolved.name}” because the equipped preset is bound to it.`,
             global: `Using “${resolved.name}” as the default profile.`,
         }[resolved.scope];
-        const invalidAssignments = [characterState, chatState].filter(state => state.assigned && !state.valid);
+        const invalidAssignments = [characterState, chatState, presetState].filter(state => state.assigned && !state.valid);
         const invalidNote = invalidAssignments.length
             ? ` An override references an unavailable profile (${invalidAssignments.map(state => `“${state.reference}”`).join(', ')}); choose “Use inherited profile” to clear it.`
             : '';
@@ -702,6 +895,7 @@ export function renderSettings() {
         renderRecoveryControls();
 
         rebuildSections();
+        rebuildPresetPrompts();
         renderConflicts();
         renderStoryOperation();
     }
@@ -853,6 +1047,19 @@ export function renderSettings() {
         const value = chatSelect.value === INVALID_ASSIGNMENT ? INHERIT : chatSelect.value;
         if (!setChatProfile(value)) {
             toast('The current chat is unavailable.', 'error');
+            refresh();
+            return;
+        }
+        editingProfile = value || resolveProfile().name;
+        conflictSignature = '';
+        storyOperation = null;
+        refresh();
+    });
+
+    presetSelect.addEventListener('change', () => {
+        const value = presetSelect.value === INVALID_ASSIGNMENT ? INHERIT : presetSelect.value;
+        if (!setPresetProfile(value)) {
+            toast('The equipped preset is unavailable.', 'error');
             refresh();
             return;
         }

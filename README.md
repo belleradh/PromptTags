@@ -78,15 +78,40 @@ Each group has enable-all, disable-all, and confirmed reset actions. Custom wrap
 
 A profile is a named set of section rules with an internal immutable ID. **Duplicate** starts a new profile as a copy of the profile you are editing, and **Reset** returns the current profile to the shipped defaults. Use the profile editor to rename, import, export, or delete profiles as well. Renaming keeps existing chat and character assignments; deleting one makes old assignments inherit instead of allowing a later profile with the same name to reactivate them.
 
-You can assign profiles at three levels:
+You can assign profiles at four levels:
 
 1. **This chat**
 2. **This character**
-3. **Default profile**
+3. **This preset**
+4. **Default profile**
 
-Chat overrides take priority over character overrides. Character overrides take priority over the default. The status below the selectors shows which profile SillyBunny is currently using and which profile you are editing.
+Each level takes priority over the ones below it, so a chat override beats a character override, which beats the preset binding, which beats the default. The status below the selectors shows which profile SillyBunny is currently using, why, and which profile you are editing.
+
+Binding a profile to a preset means equipping that preset also equips its tagging. The binding is stored by profile ID, so renaming the profile keeps it. A preset shared by someone else carries an ID that does not exist on your install; Prompt Tags reports that as an unavailable profile and falls back instead of guessing.
 
 Exports are versioned JSON files that contain all profiles. Importing accepts current and v1 exports, rejects malformed profiles with a per-profile reason, and never overwrites a profile with the same name; the imported profile receives a numbered suffix instead.
+
+## Prompts in this preset
+
+The sections above are the ones SillyBunny always builds. A Chat Completion preset also carries its own prompt list, including any custom prompts you add in the Prompt Manager, and those differ from preset to preset.
+
+Open **Prompts in "<your preset>"** to tag any of them. Prompt Tags suggests a tag name from the prompt's title, so a prompt called `House Rules` starts as `<house_rules>`.
+
+```xml
+<house_rules>
+Keep replies under three paragraphs.
+</house_rules>
+```
+
+These tags are stored **inside the preset**, which has three consequences worth knowing:
+
+- Equipping another preset swaps both the prompt list and its tags. Switching back brings yours back.
+- Renaming the preset keeps them, and deleting the preset removes them with it.
+- Exporting the preset carries the tags along, so sharing a preset shares its tagging.
+
+A preset tag for a prompt that is also a normal section — Persona, for example — **overrides** the profile for that prompt while the preset is equipped. Those rows say so, and **Use profile setting** removes the preset entry and hands the prompt back to the profile. **Clear preset tags** removes every tag stored in the current preset after a confirmation.
+
+Chat History and Dialogue Examples are left out of this list for the reason given under [Limits](#limits). This panel applies to Chat Completion; on Text Completion it explains that instead of listing prompts.
 
 ## Text Completion
 
@@ -122,6 +147,8 @@ Prompt Tags also warns when the active context template adds Markdown headings a
 
 Prompt Tags wraps content inside `PromptManager.preparePrompt`, after wrapper macros resolve. The tags remain inside message content through SillyBunny's prompt post-processing modes, including **Single user message**. Prompt Manager token counts include the tags.
 
+Per-preset data is stored through SillyBunny's own `readPresetExtensionField` and `writePresetExtensionField`, under the preset's `extensions.promptTags` field. Edits are batched into a single write, because saving a preset extension field writes the preset to the server.
+
 ## Development
 
 Run the test suite with:
@@ -130,4 +157,4 @@ Run the test suite with:
 npm test
 ```
 
-The tests cover section wrapping, macro handling, context-template rewriting, and profile resolution.
+The tests cover section wrapping, macro handling, context-template rewriting, profile resolution, and per-preset storage.

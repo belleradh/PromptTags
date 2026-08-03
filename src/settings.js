@@ -1,5 +1,11 @@
-import { createDefaultRules, MODULE_NAME, SECTION_IDS } from './sections.js';
+import { createDefaultRules, MODULE_NAME, normalizeRuleFields, SECTION_IDS } from './sections.js';
 import { isValidTagName } from './wrap.js';
+import {
+    getPresetProfileId,
+    getPresetRuleOverrides,
+    isPresetScopeAvailable,
+    setPresetProfileId,
+} from './preset-store.js';
 
 export const DEFAULT_PROFILE = 'Default';
 export const SETTINGS_VERSION = 2;
@@ -76,12 +82,7 @@ function normalizeRuleValue(rule, fallback) {
         return { ...fallback };
     }
 
-    return {
-        enabled: typeof rule.enabled === 'boolean' ? rule.enabled : fallback.enabled,
-        tag: typeof rule.tag === 'string' ? rule.tag : fallback.tag,
-        template: typeof rule.template === 'string' ? rule.template : fallback.template,
-        advanced: typeof rule.advanced === 'boolean' ? rule.advanced : fallback.advanced,
-    };
+    return normalizeRuleFields(rule, fallback);
 }
 
 /**
@@ -491,11 +492,22 @@ export function getProfileName(id) {
     return findProfileById(getSettings(), id)?.[0] ?? null;
 }
 
-/** The rule set that should be applied right now. */
+/**
+ * The rule set that should be applied right now.
+ *
+ * Preset rules are layered over the profile: an entry for a section the profile already covers
+ * overrides it, and an entry for a prompt that only exists in this preset is added.
+ */
 export function getActiveRules() {
     const settings = getSettings();
     const { name } = resolveProfile();
-    return normalizeRules(settings.profiles[name]?.rules);
+    const profileRules = normalizeRules(settings.profiles[name]?.rules);
+
+    if (!isPresetScopeAvailable()) {
+        return profileRules;
+    }
+
+    return { ...profileRules, ...getPresetRuleOverrides() };
 }
 
 /**
@@ -613,9 +625,38 @@ function readAssignment(scope, settings) {
 }
 
 /**
- * Resolves which profile is in force. Chat scope beats character scope, which beats the
- * globally selected profile.
- * @returns {{name: string, scope: 'chat'|'character'|'global'}}
+ * Reads the profile bound to the equipped preset.
+ *
+ * The stored value is a profile ID. A preset shared by someone else carries an ID that does not
+ * exist here, so an unresolvable binding is reported as assigned-but-invalid and falls through
+ * rather than silently doing nothing.
+ */
+function readPresetAssignment(settings) {
+    if (!isPresetScopeAvailable()) {
+        return { assigned: false, valid: true, profile: null, reference: '' };
+    }
+
+    const profileId = getPresetProfileId();
+    if (!profileId) {
+        return { assigned: false, valid: true, profile: null, reference: '' };
+    }
+
+    if (isDeletedProfileId(settings, profileId)) {
+        return { assigned: true, valid: false, profile: null, reference: profileId };
+    }
+
+    const found = findProfileById(settings, profileId);
+    if (!found) {
+        return { assigned: true, valid: false, profile: null, reference: profileId };
+    }
+
+    return { assigned: true, valid: true, profile: { name: found[0], ...found[1] }, reference: profileId };
+}
+
+/**
+ * Resolves which profile is in force. Chat scope beats character scope, which beats the preset
+ * binding, which beats the globally selected profile.
+ * @returns {{name: string, scope: 'chat'|'character'|'preset'|'global'}}
  */
 export function resolveProfile() {
     const settings = getSettings();
@@ -630,11 +671,29 @@ export function resolveProfile() {
         return { name: fromCharacter.profile.name, scope: 'character' };
     }
 
+    const fromPreset = readPresetAssignment(settings);
+    if (fromPreset.valid && fromPreset.profile) {
+        return { name: fromPreset.profile.name, scope: 'preset' };
+    }
+
     return { name: settings.activeProfile, scope: 'global' };
 }
 
 /** Returns the raw assignment state so the UI can show invalid legacy overrides explicitly. */
 export function getAssignmentState(scope) {
+    if (scope === 'preset') {
+        const result = readPresetAssignment(getSettings());
+        return {
+            scope,
+            assigned: result.assigned,
+            valid: result.valid,
+            profileId: result.profile?.id ?? result.reference ?? '',
+            profileName: result.profile?.name ?? '',
+            reference: result.reference ?? '',
+            legacy: false,
+        };
+    }
+
     if (scope !== 'chat' && scope !== 'character') {
         return { scope, assigned: false, valid: true, profileId: '', profileName: '', reference: '' };
     }
@@ -652,7 +711,7 @@ export function getAssignmentState(scope) {
 }
 
 export function getInvalidAssignments() {
-    return ['character', 'chat']
+    return ['character', 'chat', 'preset']
         .map(scope => getAssignmentState(scope))
         .filter(state => state.assigned && !state.valid);
 }
@@ -736,6 +795,25 @@ export function deleteProfile(reference) {
         settings.activeProfileId = nextProfile.id;
     }
     save();
+    return true;
+}
+
+/**
+ * Binds the equipped preset to a profile, or clears the binding when given a blank reference.
+ *
+ * The ID is stored rather than the name so the binding survives a profile rename.
+ */
+export function setPresetProfile(reference) {
+    if (!isPresetScopeAvailable()) {
+        return false;
+    }
+
+    const found = profileName(reference) ? findProfile(getSettings(), reference) : null;
+    if (reference && !found) {
+        return false;
+    }
+
+    setPresetProfileId(found ? found[1].id : '');
     return true;
 }
 
