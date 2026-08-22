@@ -394,13 +394,13 @@ export function renderSettings() {
     const drawer = el('div', 'inline-drawer');
     drawer.id = DRAWER_ID;
 
-    const toggle = el('button', 'inline-drawer-toggle inline-drawer-header promptTags-drawer-toggle');
-    toggle.type = 'button';
-    toggle.setAttribute('aria-expanded', 'false');
-    toggle.setAttribute('aria-controls', CONTENT_ID);
+    // Plain <div>, exactly like every host drawer header: a <button> would need
+    // a font/colour reset that outranks theme rules on .inline-drawer-header.
+    const toggle = el('div', 'inline-drawer-toggle inline-drawer-header promptTags-drawer-toggle');
     const title = el('b', undefined, 'Prompt Tags');
+    // No aria-hidden: with a <div> header the host's a11y pass makes this
+    // chevron the keyboard control, so hiding it would hide the only control.
     const chevron = el('span', 'inline-drawer-icon fa-solid fa-circle-chevron-down down');
-    chevron.setAttribute('aria-hidden', 'true');
     toggle.append(title, chevron);
 
     const content = el('div', 'inline-drawer-content promptTags-content');
@@ -412,7 +412,6 @@ export function renderSettings() {
 
     const syncDrawerAccessibility = () => {
         const open = chevron.classList.contains('up');
-        toggle.setAttribute('aria-expanded', String(open));
         content.setAttribute('aria-hidden', String(!open));
     };
     const handleHostDrawerToggle = (event) => {

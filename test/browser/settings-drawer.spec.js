@@ -19,19 +19,17 @@ test('drawer stays open with the host delegated toggle', async ({ page }) => {
     const chevron = toggle.locator('.inline-drawer-icon');
 
     await expect(content).toBeHidden();
-    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(toggle).toHaveJSProperty('tagName', 'DIV');
     await expect(content).toHaveAttribute('aria-hidden', 'true');
 
     await toggle.click();
     await expect(content).toBeVisible();
-    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     await expect(content).toHaveAttribute('aria-hidden', 'false');
     await expect(chevron).toHaveClass(/up/);
     await expect(chevron).toHaveClass(/fa-circle-chevron-up/);
 
     await toggle.click();
     await expect(content).toBeHidden();
-    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     await expect(content).toHaveAttribute('aria-hidden', 'true');
     await expect(chevron).toHaveClass(/down/);
     await expect(chevron).toHaveClass(/fa-circle-chevron-down/);

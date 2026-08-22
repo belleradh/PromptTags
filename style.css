@@ -4,16 +4,6 @@
     --promptTags-ease: 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-#promptTags-drawer .promptTags-drawer-toggle {
-    width: 100%;
-    border: 0;
-    color: inherit;
-    background: transparent;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-}
-
 #promptTags-drawer :is(button, input, select, textarea):focus-visible,
 #promptTags-drawer summary:focus-visible {
     outline: 2px solid var(--promptTags-focus);
