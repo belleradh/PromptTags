@@ -1,6 +1,6 @@
 {
     "display_name": "Prompt Tags",
-    "author": "platberlitz",
+    "author": "platberlitz|belleradh",
     "version": "1.0.0",
     "description": "Adds XML-style tags around selected prompt sections.",
     "requires": [],
@@ -8,6 +8,7 @@
     "js": "index.js",
     "css": "style.css",
     "loading_order": 100,
+    "homePage": "https://github.com/belleradh/PromptTags",
     "hooks": {
         "activate": "init",
         "disable": "deactivate"
